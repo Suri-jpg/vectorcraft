@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-apk-${{ github.ref }}
@@ -86,3 +86,13 @@ jobs:
           name: vectorcraft-android-tablet-apk
           path: dist/android/vectorcraft-android-tablet-arm64.apk
           if-no-files-found: error
+
+      - name: Create Tag & GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v${{ github.run_number }}
+          name: VectorCraft Android Tablet (Build #${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          body_path: README_ANDROID.md
+          files: dist/android/vectorcraft-android-tablet-arm64.apk
+          prerelease: true
