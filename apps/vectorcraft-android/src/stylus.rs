@@ -254,15 +254,11 @@ impl AndroidPointers {
                 touch::set_source(Source::Mouse);
                 out.push(Event::PointerMoved(pos));
             }
-            ACTION_UP | ACTION_CANCEL => {
-                if self.primary == Some(id) {
-                    self.emit_release(pos, out);
-                }
+            ACTION_UP | ACTION_CANCEL if self.primary == Some(id) => {
+                self.emit_release(pos, out);
             }
-            ACTION_HOVER_EXIT => {
-                if self.primary.is_none() {
-                    out.push(Event::PointerGone);
-                }
+            ACTION_HOVER_EXIT if self.primary.is_none() => {
+                out.push(Event::PointerGone);
             }
             _ => {}
         }
