@@ -6,7 +6,7 @@
 
 use craft::ui::canvas::CanvasSpace;
 use craft::ui::contract::overlay::Overlay;
-use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, ShowContainer as _};
 use craft::ui::popover::Popover;
 use egui::{Color32, CornerRadius, Event, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 use serde_json::json;
@@ -80,6 +80,8 @@ pub struct TouchModifiersState {
     ctrl: ModSlot,
     space: ModSlot,
     was_space_active: bool,
+    last_physical_mods: Modifiers,
+    was_virtual_mods: Modifiers,
 }
 
 impl Default for TouchModifiersState {
@@ -94,6 +96,8 @@ impl Default for TouchModifiersState {
             ctrl: ModSlot::Off,
             space: ModSlot::Off,
             was_space_active: false,
+            last_physical_mods: Modifiers::NONE,
+            was_virtual_mods: Modifiers::NONE,
         }
     }
 }
@@ -140,20 +144,25 @@ impl TouchModifiersState {
         }
 
         let virtual_mods = self.modifiers();
-        let before = raw.modifiers;
-        let merged = merge_modifiers(before, virtual_mods);
-        if merged != before {
-            raw.modifiers = merged;
-            raw.events.push(Event::ModifiersChanged(merged));
-        }
+        let mut saw_mod_event = false;
         for ev in &mut raw.events {
             match ev {
+                Event::ModifiersChanged(mods) => {
+                    self.last_physical_mods = *mods;
+                    *mods = merge_modifiers(*mods, virtual_mods);
+                    saw_mod_event = true;
+                }
                 Event::PointerButton { modifiers, .. } | Event::Key { modifiers, .. } => {
                     *modifiers = merge_modifiers(*modifiers, virtual_mods);
                 }
                 _ => {}
             }
         }
+        let merged = merge_modifiers(self.last_physical_mods, virtual_mods);
+        if !saw_mod_event && virtual_mods != self.was_virtual_mods {
+            raw.events.push(Event::ModifiersChanged(merged));
+        }
+        self.was_virtual_mods = virtual_mods;
 
         let space_now = self.space.active();
         if space_now != self.was_space_active {
@@ -163,7 +172,7 @@ impl TouchModifiersState {
                 physical_key: Some(Key::Space),
                 pressed: space_now,
                 repeat: false,
-                modifiers: raw.modifiers,
+                modifiers: merged,
             });
         }
     }
@@ -403,15 +412,19 @@ mod tests {
 
         let mut raw = egui::RawInput::default();
         state.apply_to_raw_input(&mut raw);
-        assert!(raw.modifiers.shift);
-        assert!(raw.modifiers.ctrl);
-        assert!(raw.modifiers.command);
+        assert!(raw.events.iter().any(|e| matches!(
+            e,
+            Event::ModifiersChanged(m) if m.shift && m.ctrl && m.command
+        )));
         assert!(raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::Space, pressed: true, .. })));
 
         state.clear_all();
         let mut raw_release = egui::RawInput::default();
         state.apply_to_raw_input(&mut raw_release);
-        assert!(!raw_release.modifiers.shift);
+        assert!(raw_release.events.iter().any(|e| matches!(
+            e,
+            Event::ModifiersChanged(m) if !m.shift && !m.ctrl
+        )));
         assert!(raw_release.events.iter().any(|e| matches!(e, Event::Key { key: Key::Space, pressed: false, .. })));
     }
 }
