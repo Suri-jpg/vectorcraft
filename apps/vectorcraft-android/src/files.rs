@@ -89,6 +89,15 @@ impl AndroidFiles {
         (self.wake)();
     }
 
+    fn write_path_and_uri(&self, path: &Path, bytes: &[u8]) -> Result<(), FileError> {
+        write_atomic(path, bytes)?;
+        let uri = self.lock_state().uri_by_local_path.get(path).cloned();
+        if let Some(uri) = uri {
+            self.bridge.write_uri(&uri, bytes).map_err(FileError::Other)?;
+        }
+        Ok(())
+    }
+
     /// Record a completed SAF save destination `(local_path, content_uri)`.
     pub fn on_saf_saved(&self, ticket: u64, local_path: PathBuf, content_uri: String) {
         let detached = {
@@ -114,8 +123,8 @@ impl AndroidFiles {
         };
 
         let picked = match pending_bytes {
-            Some(bytes) => match self.write(&local_path, &bytes, WriteIntent::Document) {
-                Ok(_) => Picked::Saved { path: local_path, file_type: Some(0) },
+            Some(bytes) => match self.write_path_and_uri(&local_path, &bytes) {
+                Ok(()) => Picked::Saved { path: local_path, file_type: Some(0) },
                 Err(e) => Picked::Failed(e.to_string()),
             },
             None => Picked::Saved { path: local_path, file_type: Some(0) },
@@ -195,11 +204,7 @@ impl Files for AndroidFiles {
     }
 
     fn write(&self, path: &Path, bytes: &[u8], _intent: WriteIntent) -> Result<bool, FileError> {
-        write_atomic(path, bytes)?;
-        let uri = self.lock_state().uri_by_local_path.get(path).cloned();
-        if let Some(uri) = uri {
-            self.bridge.write_uri(&uri, bytes).map_err(FileError::Other)?;
-        }
+        self.write_path_and_uri(path, bytes)?;
         Ok(false)
     }
 
