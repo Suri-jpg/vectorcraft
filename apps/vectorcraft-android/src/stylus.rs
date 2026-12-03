@@ -5,7 +5,7 @@
 
 use craft::behavior::PointerSample;
 use craft::ui::runtime::pen::PenSource;
-use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
+use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
 use vectorcraft_ui_egui::touch::{self, Source};
 
 /// Separate `TouchDeviceId`s prevent egui from interpreting a stylus + palm as a two-finger pinch.
@@ -299,7 +299,13 @@ impl AndroidPointers {
         if let Some(pm) = self.prev_mid {
             let delta = mid - pm;
             if delta.length_sq() > 0.01 {
-                out.push(Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers: Modifiers::NONE });
+                out.push(Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta,
+                    phase: TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: MouseWheelSource::Trackpad,
+                });
             }
         }
         if let Some(pd) = self.prev_dist

@@ -134,7 +134,7 @@ fn selection_flags(app: &VectorcraftApp) -> Option<SelectionFlags> {
     Some(SelectionFlags { can_group: count >= 2, can_ungroup })
 }
 
-fn selection_screen_rect(app: &VectorcraftApp, space: &CanvasSpace) -> Option<Rect> {
+fn selection_screen_rect(app: &mut VectorcraftApp, space: &CanvasSpace) -> Option<Rect> {
     let bounds = app.selection_bounds()?;
     let corners = [
         bounds.origin(),
