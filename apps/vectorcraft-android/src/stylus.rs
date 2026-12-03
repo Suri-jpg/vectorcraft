@@ -201,7 +201,6 @@ impl AndroidPointers {
                 touch::set_source(Source::Pen);
                 self.pen_hovering = true;
                 self.eraser = is_eraser;
-                self.cancel_fingers(pos, out);
                 self.update_pen_sample(MotionSample { pressure: 0.0, ..last }, barrel, is_eraser);
                 if self.primary.is_none() {
                     out.push(Event::PointerMoved(pos));
@@ -231,7 +230,7 @@ impl AndroidPointers {
 
     fn handle_finger(&mut self, batch: &MotionBatch, last: MotionSample, pos: Pos2, scale: f32, out: &mut Vec<Event>) {
         // Palm rejection: ignore all finger contacts while S Pen is touching or hovering in range.
-        if self.pen.is_some() || self.pen_hovering {
+        if self.pen.is_some() {
             return;
         }
         let id = batch.pointer_id;

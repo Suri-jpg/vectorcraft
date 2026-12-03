@@ -120,7 +120,7 @@ public class VectorCraftActivity extends NativeActivity {
 
     private void installImeBridge() {
         imeBridge = new EditText(this);
-        imeBridge.setAlpha(0.0f);
+        imeBridge.setAlpha(0.01f);
         imeBridge.setBackground(null);
         imeBridge.setFocusable(false);
         imeBridge.setFocusableInTouchMode(false);
@@ -146,15 +146,7 @@ public class VectorCraftActivity extends NativeActivity {
                 nativeOnTextCommit(committed);
             }
         });
-        imeBridge.setOnKeyListener((v, keyCode, event) -> {
-            if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                nativeOnKeyEvent(keyCode, true, event.getMetaState());
-            } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                nativeOnKeyEvent(keyCode, false, event.getMetaState());
-            }
-            return false;
-        });
-        addContentView(imeBridge, new ViewGroup.LayoutParams(1, 1));
+        addContentView(imeBridge, new ViewGroup.LayoutParams(2, 2));
     }
 
     @Override
@@ -172,15 +164,25 @@ public class VectorCraftActivity extends NativeActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int action = event.getAction();
+        boolean textProducedByIme = event.getUnicodeChar() != 0
+            && event.getKeyCode() != KeyEvent.KEYCODE_ENTER
+            && event.getKeyCode() != KeyEvent.KEYCODE_DEL
+            && event.getKeyCode() != KeyEvent.KEYCODE_FORWARD_DEL
+            && event.getKeyCode() != KeyEvent.KEYCODE_TAB
+            && event.getKeyCode() != KeyEvent.KEYCODE_DPAD_LEFT
+            && event.getKeyCode() != KeyEvent.KEYCODE_DPAD_RIGHT
+            && event.getKeyCode() != KeyEvent.KEYCODE_DPAD_UP
+            && event.getKeyCode() != KeyEvent.KEYCODE_DPAD_DOWN;
         if (action == KeyEvent.ACTION_DOWN) {
-            if (event.getUnicodeChar() != 0 && !event.isCtrlPressed() && !event.isAltPressed()) {
-                nativeOnTextCommit(new String(Character.toChars(event.getUnicodeChar())));
+            if (!textProducedByIme || event.isCtrlPressed() || event.isAltPressed()) {
+                nativeOnKeyEvent(event.getKeyCode(), true, event.getMetaState());
             }
-            nativeOnKeyEvent(event.getKeyCode(), true, event.getMetaState());
         } else if (action == KeyEvent.ACTION_UP) {
-            nativeOnKeyEvent(event.getKeyCode(), false, event.getMetaState());
+            if (!textProducedByIme || event.isCtrlPressed() || event.isAltPressed()) {
+                nativeOnKeyEvent(event.getKeyCode(), false, event.getMetaState());
+            }
         }
-        return super.dispatchKeyEvent(event);
+        return event.getKeyCode() == KeyEvent.KEYCODE_BACK ? super.dispatchKeyEvent(event) : true;
     }
 
     private void forwardMotionEvent(MotionEvent event) {
@@ -237,7 +239,7 @@ public class VectorCraftActivity extends NativeActivity {
                 imeBridge.setFocusable(true);
                 imeBridge.setFocusableInTouchMode(true);
                 imeBridge.requestFocus();
-                imm.showSoftInput(imeBridge, InputMethodManager.SHOW_IMPLICIT);
+                imeBridge.post(() -> imm.showSoftInput(imeBridge, InputMethodManager.SHOW_IMPLICIT));
             } else {
                 imm.hideSoftInputFromWindow(imeBridge.getWindowToken(), 0);
                 imeBridge.clearFocus();
