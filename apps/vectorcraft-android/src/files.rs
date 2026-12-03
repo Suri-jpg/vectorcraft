@@ -97,6 +97,10 @@ impl AndroidFiles {
         Ok(())
     }
 
+    pub fn write_bytes(&self, path: &Path, bytes: &[u8]) -> Result<(), FileError> {
+        self.write_path_and_uri(path, bytes)
+    }
+
     /// Record a completed SAF save destination `(local_path, content_uri)`.
     pub fn on_saf_saved(&self, ticket: u64, local_path: PathBuf, content_uri: String) {
         let detached = {

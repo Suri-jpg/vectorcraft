@@ -203,7 +203,8 @@ pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativ
     local_paths: JObjectArray<'_>,
     content_uris: JObjectArray<'_>,
 ) {
-    let Some(files) = shell::hub().files() else { return };
+    let hub = shell::hub();
+    let Some(files) = hub.files() else { return };
     let count = env.get_array_length(&local_paths).unwrap_or(0).max(0);
     let mut pairs = Vec::with_capacity(count as usize);
     for idx in 0..count {
@@ -229,7 +230,8 @@ pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativ
     local_path: JString<'_>,
     content_uri: JString<'_>,
 ) {
-    let Some(files) = shell::hub().files() else { return };
+    let hub = shell::hub();
+    let Some(files) = hub.files() else { return };
     let Ok(path_s) = env.get_string(&local_path) else { return };
     let Ok(uri_s) = env.get_string(&content_uri) else { return };
     let path_str: String = path_s.into();

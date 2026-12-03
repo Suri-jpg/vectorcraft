@@ -4,7 +4,7 @@ use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use craft::host::{AppInfo, Files as _, Host, WriteIntent};
+use craft::host::{AppInfo, Files as _, Host};
 use craft::platform::clipboard::{ClipboardBackend, ClipboardError, ClipboardImage, Flavor, TEXT};
 use craft::ui::InstallSpec;
 use craft::ui::shell::embed;
@@ -155,7 +155,7 @@ fn build_services(
         read: Some(Box::new(|p: &str| std::fs::read(p).map_err(|e| e.to_string()))),
         read_head: Some(Box::new(read_head)),
         write: Some(Box::new(move |p: &str, bytes: &[u8]| {
-            write_files.write(Path::new(p), bytes, WriteIntent::Document).map(|_| ()).map_err(|e| e.to_string())
+            write_files.write_bytes(Path::new(p), bytes).map_err(|e| e.to_string())
         })),
         exists: Some(Arc::new(|p: &str| Path::new(p).exists())),
         download: Some(Box::new(move |name: &str, bytes: &[u8]| download_files.save_detached(name, bytes.to_vec()))),
@@ -198,7 +198,7 @@ impl eframe::App for AndroidShell {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
-        let wants_ime = ui.ctx().wants_keyboard_input();
+        let wants_ime = ui.ctx().egui_wants_keyboard_input();
         if wants_ime != self.ime_open {
             self.ime_open = wants_ime;
             jni_bridge::set_soft_keyboard_visible(wants_ime);
@@ -239,6 +239,10 @@ impl ClipboardBackend for AndroidClipboard {
     }
 
     fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        Ok(None)
+    }
+
+    fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, ClipboardError> {
         Ok(None)
     }
 
