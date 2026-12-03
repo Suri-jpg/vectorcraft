@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use craft::host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked, WriteIntent};
+use craft::host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked};
 
 /// Callback bridge into Java SAF activities and `ContentResolver`.
 pub trait SafBridge: Send + Sync {
@@ -332,7 +332,7 @@ mod tests {
         assert_eq!(*woken.lock().unwrap(), 1);
         assert_eq!(files.take_answer(ticket), Some(Picked::Paths(vec![local.clone()])));
 
-        files.write(&local, b"<svg/>", WriteIntent::Document).unwrap();
+        files.write_bytes(&local, b"<svg/>").unwrap();
         assert_eq!(&*bridge.written.lock().unwrap(), &vec![("content://doc/42".to_string(), b"<svg/>".to_vec())]);
         let _ = std::fs::remove_dir_all(&dir);
     }
