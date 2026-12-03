@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use craft::host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked};
+use craft::host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, Picked, WriteIntent};
 
 /// Callback bridge into Java SAF activities and `ContentResolver`.
 pub trait SafBridge: Send + Sync {
