@@ -42,6 +42,7 @@ public class VectorCraftActivity extends NativeActivity {
 
     private static final int REQ_OPEN_BASE = 0x10000;
     private static final int REQ_SAVE_BASE = 0x20000;
+    private static final int REQ_TREE_BASE = 0x30000;
     private static final int REQ_MASK = 0xFFFF;
 
     private final ConcurrentHashMap<Integer, Long> pendingTickets = new ConcurrentHashMap<>();
@@ -58,6 +59,7 @@ public class VectorCraftActivity extends NativeActivity {
     private static native void nativeOnSafOpened(long ticket, String[] localPaths, String[] contentUris);
     private static native void nativeOnSafSaved(long ticket, String localPath, String contentUri);
     private static native void nativeOnSafCancelled(long ticket);
+    private static native void nativeOnSafeAreaInsets(int left, int top, int right, int bottom);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -104,6 +106,16 @@ public class VectorCraftActivity extends NativeActivity {
                     | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
             );
         }
+        getWindow().getDecorView().setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets ins = insets.getInsets(WindowInsets.Type.displayCutout());
+                nativeOnSafeAreaInsets(ins.left, ins.top, ins.right, ins.bottom);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && insets.getDisplayCutout() != null) {
+                android.view.DisplayCutout dc = insets.getDisplayCutout();
+                nativeOnSafeAreaInsets(dc.getSafeInsetLeft(), dc.getSafeInsetTop(), dc.getSafeInsetRight(), dc.getSafeInsetBottom());
+            }
+            return v.onApplyWindowInsets(insets);
+        });
     }
 
     private void installImeBridge() {
@@ -292,6 +304,16 @@ public class VectorCraftActivity extends NativeActivity {
         });
     }
 
+    public void openSafFolderPicker(long ticket) {
+        runOnUiThread(() -> {
+            int reqCode = REQ_TREE_BASE | ((nextReq++) & REQ_MASK);
+            pendingTickets.put(reqCode, ticket);
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(intent, reqCode);
+        });
+    }
+
     public boolean writeSafUri(String uriStr, byte[] bytes) {
         try {
             Uri uri = Uri.parse(uriStr);
@@ -318,6 +340,19 @@ public class VectorCraftActivity extends NativeActivity {
         }
         if (resultCode != RESULT_OK || data == null) {
             nativeOnSafCancelled(ticket);
+            return;
+        }
+
+        if ((requestCode & REQ_TREE_BASE) == REQ_TREE_BASE) {
+            Uri uri = data.getData();
+            if (uri == null) {
+                nativeOnSafCancelled(ticket);
+                return;
+            }
+            takePersistablePermission(uri, true);
+            File dir = new File(safMirrorDir(), "tree_" + ticket);
+            dir.mkdirs();
+            nativeOnSafOpened(ticket, new String[]{ dir.getAbsolutePath() }, new String[]{ uri.toString() });
             return;
         }
 

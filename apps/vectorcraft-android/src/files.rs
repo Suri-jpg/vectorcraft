@@ -14,6 +14,7 @@ use craft::host::{FileError, Files, PendingPick, PickId, PickKind, PickRequest, 
 pub trait SafBridge: Send + Sync {
     fn launch_open(&self, ticket: u64, multiple: bool, mime_types: &[String]);
     fn launch_save(&self, ticket: u64, file_name: &str, mime_type: &str);
+    fn launch_folder(&self, _ticket: u64) {}
     fn write_uri(&self, uri: &str, bytes: &[u8]) -> Result<(), String>;
 }
 
@@ -160,10 +161,6 @@ impl Files for AndroidFiles {
             let mut st = self.lock_state();
             st.next_ticket += 1;
             let id = PickId(st.next_ticket);
-            if request.kind == PickKind::Folder {
-                st.answered.push((id, Picked::Unavailable("folder picking uses Android document picker".into())));
-                return id;
-            }
             st.pending_order.push_back((id, request.clone()));
             if request.kind == PickKind::Save {
                 st.pending_saves.insert(id.0, PendingSave { bytes: None });
@@ -179,7 +176,7 @@ impl Files for AndroidFiles {
                 let mime = guess_mime(name);
                 self.bridge.launch_save(ticket.0, name, mime);
             }
-            PickKind::Folder => {}
+            PickKind::Folder => self.bridge.launch_folder(ticket.0),
         }
         ticket
     }

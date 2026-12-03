@@ -3,6 +3,8 @@
 //! Converts Android `MotionEvent` samples (including 240 Hz historical coalesced points) into
 //! `egui::Event`s and [`PenSource`] readings with palm rejection and eraser/barrel support.
 
+use std::time::{Duration, Instant};
+
 use craft::behavior::PointerSample;
 use craft::ui::runtime::pen::PenSource;
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
@@ -88,6 +90,8 @@ pub struct AndroidPointers {
     two_finger_active: bool,
     prev_mid: Option<Pos2>,
     prev_dist: Option<f32>,
+    finger_down: Option<(i32, Pos2, Instant)>,
+    long_press_fired: bool,
     primary: Option<i32>,
     button: Option<PointerButton>,
     eraser: bool,
@@ -103,6 +107,10 @@ impl AndroidPointers {
         self.queued.push(batch);
     }
 
+    pub fn has_pending_long_press(&self) -> bool {
+        self.finger_down.is_some() && !self.long_press_fired
+    }
+
     /// Drain all queued Android pointer batches into `egui::Event`s scaled by `pixels_per_point`.
     pub fn drain_events(&mut self, pixels_per_point: f32) -> Vec<Event> {
         let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
@@ -111,7 +119,38 @@ impl AndroidPointers {
         for batch in batches {
             self.process_batch(&batch, scale, &mut out);
         }
+        self.check_long_press(&mut out);
         out
+    }
+
+    fn check_long_press(&mut self, out: &mut Vec<Event>) {
+        let Some((id, start_pos, t0)) = self.finger_down else {
+            return;
+        };
+        if self.long_press_fired || self.two_finger_active || self.fingers.len() != 1 {
+            return;
+        }
+        if t0.elapsed() < Duration::from_millis(450) {
+            return;
+        }
+        self.long_press_fired = true;
+        self.finger_down = None;
+        if self.primary == Some(id) {
+            self.emit_release(start_pos, out);
+        }
+        out.push(Event::PointerMoved(start_pos));
+        out.push(Event::PointerButton {
+            pos: start_pos,
+            button: PointerButton::Secondary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        });
+        out.push(Event::PointerButton {
+            pos: start_pos,
+            button: PointerButton::Secondary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        });
     }
 
     fn process_batch(&mut self, batch: &MotionBatch, scale: f32, out: &mut Vec<Event>) {
@@ -211,6 +250,8 @@ impl AndroidPointers {
         self.upsert_finger(id, pos);
         out.push(touch_ev(FINGER_DEVICE, id, TouchPhase::Start, pos, force));
         if self.fingers.len() >= 2 {
+            self.finger_down = None;
+            self.long_press_fired = false;
             if self.primary.is_some() {
                 self.emit_release(pos, out);
                 out.push(Event::PointerGone);
@@ -220,6 +261,8 @@ impl AndroidPointers {
             self.prev_mid = Some(mid);
             self.prev_dist = Some(dist);
         } else if !self.two_finger_active && self.primary.is_none() {
+            self.finger_down = Some((id, pos, Instant::now()));
+            self.long_press_fired = false;
             self.emit_press(id, pos, PointerButton::Primary, out);
         }
     }
@@ -240,6 +283,15 @@ impl AndroidPointers {
         if self.two_finger_active {
             out.push(touch_ev(FINGER_DEVICE, id, TouchPhase::Move, pos, force));
             self.emit_two_finger_wheel_and_zoom(out);
+            return;
+        }
+        if let Some((fid, start_pos, _)) = self.finger_down
+            && fid == id
+            && pos.distance(start_pos) > 10.0
+        {
+            self.finger_down = None;
+        }
+        if self.long_press_fired {
             return;
         }
         for s in batch.samples.iter().take(batch.samples.len().saturating_sub(1)) {
@@ -267,6 +319,8 @@ impl AndroidPointers {
         }
         if self.fingers.is_empty() {
             self.two_finger_active = false;
+            self.finger_down = None;
+            self.long_press_fired = false;
         }
         if self.primary == Some(id) {
             self.emit_release(pos, out);

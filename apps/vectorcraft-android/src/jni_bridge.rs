@@ -75,6 +75,14 @@ impl SafBridge for JniSafBridge {
         });
     }
 
+    fn launch_folder(&self, ticket: u64) {
+        let _ = with_activity(|env, act| {
+            env.call_method(act, "openSafFolderPicker", "(J)V", &[JValue::Long(ticket as jlong)])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        });
+    }
+
     fn write_uri(&self, uri: &str, bytes: &[u8]) -> Result<(), String> {
         with_activity(|env, act| {
             let uri_str = env.new_string(uri).map_err(|e| e.to_string())?;
@@ -249,4 +257,17 @@ pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativ
     if let Some(files) = shell::hub().files() {
         files.on_saf_cancelled(ticket as u64);
     }
+}
+
+// SAFETY: Called by `VectorCraftActivity` via JNI when display cutout / safe-area insets change.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativeOnSafeAreaInsets(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    left: jint,
+    top: jint,
+    right: jint,
+    bottom: jint,
+) {
+    shell::hub().set_safe_area_insets([left.max(0) as f32, top.max(0) as f32, right.max(0) as f32, bottom.max(0) as f32]);
 }
