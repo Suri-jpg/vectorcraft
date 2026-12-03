@@ -30,7 +30,6 @@ impl SafBridge for NoopSafBridge {
 }
 
 struct PendingSave {
-    request: PickRequest,
     bytes: Option<Vec<u8>>,
 }
 
@@ -163,7 +162,7 @@ impl Files for AndroidFiles {
             }
             st.pending_order.push_back((id, request.clone()));
             if request.kind == PickKind::Save {
-                st.pending_saves.insert(id.0, PendingSave { request: request.clone(), bytes: None });
+                st.pending_saves.insert(id.0, PendingSave { bytes: None });
             }
             id
         };
@@ -222,7 +221,7 @@ impl Files for AndroidFiles {
             st.next_ticket += 1;
             let id = PickId(st.next_ticket);
             st.pending_order.push_back((id, request.clone()));
-            st.pending_saves.insert(id.0, PendingSave { request: request.clone(), bytes: Some(bytes) });
+            st.pending_saves.insert(id.0, PendingSave { bytes: Some(bytes) });
             id
         };
         let name = request.file_name.as_deref().unwrap_or("Untitled.vectorcraft");
