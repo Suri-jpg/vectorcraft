@@ -41,6 +41,7 @@ mod quick_pen_wheel;
 mod raster;
 pub(crate) mod rulers;
 pub(crate) mod selection;
+mod selection_bar;
 mod selection_widgets;
 pub(crate) mod task_bar;
 mod tool_adapter;
@@ -375,6 +376,7 @@ fn show_body(
             crate::free_transform::show(app, ui, space);
             crate::dialogs::dimension::floating(app, ui, space.view.rect);
             touch_modifiers::show(app, ui, space, dragging);
+            selection_bar::show(app, ui, space, dragging);
         }
         let editing = app.session.tool_wants_text();
         let editor = crate::type_editing::show(app, ui);

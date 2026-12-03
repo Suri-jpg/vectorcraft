@@ -110,8 +110,9 @@ public class VectorCraftActivity extends NativeActivity {
         imeBridge = new EditText(this);
         imeBridge.setAlpha(0.0f);
         imeBridge.setBackground(null);
-        imeBridge.setFocusable(true);
-        imeBridge.setFocusableInTouchMode(true);
+        imeBridge.setFocusable(false);
+        imeBridge.setFocusableInTouchMode(false);
+        imeBridge.setVisibility(View.GONE);
         imeBridge.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         imeBridge.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN);
         imeBridge.addTextChangedListener(new TextWatcher() {
@@ -220,11 +221,17 @@ public class VectorCraftActivity extends NativeActivity {
                 return;
             }
             if (visible) {
+                imeBridge.setVisibility(View.VISIBLE);
+                imeBridge.setFocusable(true);
+                imeBridge.setFocusableInTouchMode(true);
                 imeBridge.requestFocus();
                 imm.showSoftInput(imeBridge, InputMethodManager.SHOW_IMPLICIT);
             } else {
                 imm.hideSoftInputFromWindow(imeBridge.getWindowToken(), 0);
                 imeBridge.clearFocus();
+                imeBridge.setFocusable(false);
+                imeBridge.setFocusableInTouchMode(false);
+                imeBridge.setVisibility(View.GONE);
             }
         });
     }

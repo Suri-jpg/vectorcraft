@@ -113,6 +113,9 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
             let spec = InstallSpec::new(craft::host::target::ShellInfo::current(), Arc::new(SystemWindows)).pen(pen.clone());
             embed::install(ctx, spec, &vectorcraft_ui_egui::ui_fonts()).map_err(|e| e.to_string())?;
             egui_extras::install_image_loaders(ctx);
+            ctx.all_styles_mut(|s| {
+                s.interaction.selectable_labels = false;
+            });
 
             let wake_hub = Arc::clone(&hub);
             let files = Arc::new(AndroidFiles::new(Arc::new(JniSafBridge), Arc::new(move || wake_hub.wake())));
@@ -198,7 +201,7 @@ impl eframe::App for AndroidShell {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
-        let wants_ime = ui.ctx().egui_wants_keyboard_input();
+        let wants_ime = ui.ctx().output(|o| o.ime.is_some());
         if wants_ime != self.ime_open {
             self.ime_open = wants_ime;
             jni_bridge::set_soft_keyboard_visible(wants_ime);
