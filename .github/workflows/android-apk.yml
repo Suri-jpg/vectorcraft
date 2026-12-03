@@ -16,7 +16,7 @@ jobs:
   build-android-tablet:
     name: Build & Verify Android Tablet APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
 
     steps:
       - name: Checkout branch
