@@ -4,7 +4,7 @@ use std::io::Read as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use craft::host::{AppInfo, Files as _, Host};
+use craft::host::{AppInfo, Host};
 use craft::platform::clipboard::{ClipboardBackend, ClipboardError, ClipboardImage, Flavor, TEXT};
 use craft::ui::InstallSpec;
 use craft::ui::shell::embed;
