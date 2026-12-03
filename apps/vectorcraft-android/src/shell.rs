@@ -197,11 +197,12 @@ impl eframe::App for AndroidShell {
         let ppp = ctx.pixels_per_point();
         let scale = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
         let [l, t, r, b] = *self.hub.safe_area_px.lock().unwrap_or_else(|e| e.into_inner());
-        raw.safe_area_insets = Some(egui::MarginF32 {
-            left: l / scale,
-            top: t / scale,
-            right: r / scale,
-            bottom: b / scale,
+        let to_i8 = |px: f32| (px / scale).clamp(0.0, 127.0).round() as i8;
+        raw.safe_area_insets = Some(egui::Margin {
+            left: to_i8(l),
+            top: to_i8(t),
+            right: to_i8(r),
+            bottom: to_i8(b),
         });
         let mut ptr_events = self.hub.pointers.lock().unwrap_or_else(|e| e.into_inner()).drain_events(ppp);
         raw.events.append(&mut ptr_events);
