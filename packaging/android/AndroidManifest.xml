@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="ai.storyteller.vectorcraft"
-    android:versionCode="1"
-    android:versionName="0.25.1-tablet">
+    package="ai.storyteller.vectorcraft.tablet"
+    android:versionCode="2"
+    android:versionName="0.25.2-tablet">
 
     <uses-sdk
         android:minSdkVersion="26"
