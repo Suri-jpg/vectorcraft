@@ -76,6 +76,11 @@ jobs:
           cargo test -p vectorcraft-ui-egui --lib -- theme::tests
 
       - name: Build, align, sign, and verify ARM64 Tablet APK
+        env:
+          ANDROID_SIGNING_KEYSTORE_B64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_B64 }}
+          ANDROID_SIGNING_STOREPASS: ${{ secrets.ANDROID_SIGNING_STOREPASS }}
+          ANDROID_SIGNING_KEYPASS: ${{ secrets.ANDROID_SIGNING_KEYPASS }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
         run: |
           chmod +x packaging/android/build-apk.sh
           bash packaging/android/build-apk.sh

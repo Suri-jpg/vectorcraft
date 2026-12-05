@@ -71,22 +71,37 @@ cp "$SO_PATH" "$WORK_DIR/lib/arm64-v8a/libvectorcraft_android.so"
   zip -u -0 "$WORK_DIR/unaligned.apk" lib/arm64-v8a/libvectorcraft_android.so
 )
 
-# 6. Align to 16 KB page boundary for Android 15+ tablets & sign
+# 6. Align to 16 KB page boundary for Android 15+ tablets and sign.
 "$ZIPALIGN" -P 16 -f 4 "$WORK_DIR/unaligned.apk" "$WORK_DIR/aligned.apk"
 
 KEYSTORE="$WORK_DIR/debug.keystore"
-keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey \
-  -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-  -dname "CN=VectorCraft Tablet Debug,O=Storytold,C=US" >/dev/null 2>&1
+STOREPASS="${ANDROID_SIGNING_STOREPASS:-android}"
+KEYPASS="${ANDROID_SIGNING_KEYPASS:-$STOREPASS}"
+KEY_ALIAS="${ANDROID_SIGNING_KEY_ALIAS:-androiddebugkey}"
+if [[ -n "${ANDROID_SIGNING_KEYSTORE_B64:-}" ]]; then
+  printf '%s' "$ANDROID_SIGNING_KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
+  echo "Using persistent Android signing keystore from ANDROID_SIGNING_KEYSTORE_B64"
+else
+  keytool -genkeypair -v -keystore "$KEYSTORE" -storepass "$STOREPASS" -alias "$KEY_ALIAS" \
+    -keypass "$KEYPASS" -keyalg RSA -keysize 2048 -validity 10000 \
+    -dname "CN=VectorCraft Tablet Debug,O=Storytold,C=US" >/dev/null 2>&1
+  echo "WARNING: generated an ephemeral signing key; configure ANDROID_SIGNING_KEYSTORE_B64 for updates" >&2
+fi
 
 OUT_APK="$OUT_DIR/vectorcraft-android-tablet-arm64.apk"
 "$APKSIGNER" sign \
   --ks "$KEYSTORE" \
-  --ks-pass pass:android \
-  --ks-key-alias androiddebugkey \
-  --key-pass pass:android \
+  --ks-pass "pass:$STOREPASS" \
+  --ks-key-alias "$KEY_ALIAS" \
+  --key-pass "pass:$KEYPASS" \
   --out "$OUT_APK" \
   "$WORK_DIR/aligned.apk"
 
-"$APKSIGNER" verify --verbose "$OUT_APK"
+"$ZIPALIGN" -c -P 16 -v 4 "$OUT_APK"
+unzip -tq "$OUT_APK"
+"$APKSIGNER" verify --verbose --print-certs "$OUT_APK"
+unzip -p "$OUT_APK" lib/arm64-v8a/libvectorcraft_android.so > "$WORK_DIR/verified.so"
+readelf -lW "$WORK_DIR/verified.so" | awk '$1 == "LOAD" { if ($NF != "0x4000") { print "Invalid ELF PT_LOAD alignment: " $NF > "/dev/stderr"; bad=1 } } END { if (bad) exit 1 }'
+"$AAPT2" dump badging "$OUT_APK" | grep -F "package: name='ai.storyteller.vectorcraft.tablet'"
+"$AAPT2" dump badging "$OUT_APK" | grep -F "native-code: 'arm64-v8a'"
 echo "Built APK: $OUT_APK"
