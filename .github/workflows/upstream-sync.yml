@@ -8,7 +8,6 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  issues: write
 
 concurrency:
   group: upstream-sync-${{ github.repository }}
@@ -48,10 +47,10 @@ jobs:
           git switch --create "${SYNC_BRANCH}" "origin/${BASE_BRANCH}"
           if ! git merge --no-edit --no-ff "${UPSTREAM_BRANCH}" -m "chore: sync ${UPSTREAM_REPO} ${UPSTREAM_BRANCH}"; then
             git merge --abort || true
-            title="[upstream-sync] Conflict merging ${UPSTREAM_REPO}:${UPSTREAM_BRANCH}"
-            if [ "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title" --json number --jq 'length')" = 0 ]; then
-              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "The scheduled safe sync found merge conflicts. No protected branch was changed. Resolve the conflict manually, then close this issue and rerun the workflow."
-            fi
+            message="Safe upstream sync stopped: conflicts merging ${UPSTREAM_REPO}:${UPSTREAM_BRANCH}. No protected branch was changed. Resolve the conflict manually and rerun this workflow."
+            echo "::error::$message"
+            echo "### Upstream sync conflict" >> "$GITHUB_STEP_SUMMARY"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           if git diff --quiet "origin/${BASE_BRANCH}...HEAD"; then
