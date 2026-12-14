@@ -99,7 +99,7 @@ jobs:
             exit 0
           fi
 
-          UP_COUNT="$(git rev-list --count "${OLD_BASE}..refs/remotes/upstream/${UPSTREAM_BRANCH}")"
+          UP_COUNT="$(git rev-list --count "origin/${BASE_BRANCH}..refs/remotes/upstream/${UPSTREAM_BRANCH}")"
           echo "up_count=${UP_COUNT}" >> "$GITHUB_OUTPUT"
           echo "has_updates=true" >> "$GITHUB_OUTPUT"
 
