@@ -5,7 +5,7 @@
 
 #![allow(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use jni::JNIEnv;
@@ -95,6 +95,22 @@ impl SafBridge for JniSafBridge {
                 .z()
                 .map_err(|e| e.to_string())?;
             if ok { Ok(()) } else { Err("failed to write Android content URI".into()) }
+        })
+    }
+
+    fn sync_local_path(&self, local_path: &Path) -> Result<(), String> {
+        let Some(path_str) = local_path.to_str() else {
+            return Ok(());
+        };
+        with_activity(|env, act| {
+            let jpath = env.new_string(path_str).map_err(|e| e.to_string())?;
+            let path_obj = JObject::from(jpath);
+            let ok = env
+                .call_method(act, "syncLocalPathToSaf", "(Ljava/lang/String;)Z", &[JValue::Object(&path_obj)])
+                .map_err(|e| e.to_string())?
+                .z()
+                .map_err(|e| e.to_string())?;
+            if ok { Ok(()) } else { Err("failed to sync saved file to Android content URI".into()) }
         })
     }
 }
@@ -202,7 +218,7 @@ pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativ
     shell::hub().push_key(key_code, pressed != 0, meta_state);
 }
 
-// SAFETY: Called by `VectorCraftActivity` via JNI when SAF open picker returns mirrored local paths and URIs.
+// SAFETY: Called by `VectorCraftActivity` via JNI when SAF open picker or ACTION_VIEW returns mirrored local paths and URIs.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativeOnSafOpened(
     mut env: JNIEnv<'_>,
@@ -211,8 +227,6 @@ pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativ
     local_paths: JObjectArray<'_>,
     content_uris: JObjectArray<'_>,
 ) {
-    let hub = shell::hub();
-    let Some(files) = hub.files() else { return };
     let count = env.get_array_length(&local_paths).unwrap_or(0).max(0);
     let mut pairs = Vec::with_capacity(count as usize);
     for idx in 0..count {
@@ -226,7 +240,14 @@ pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativ
         let uri_str: String = uri_s.into();
         pairs.push((PathBuf::from(path_str), uri_str));
     }
-    files.on_saf_opened(ticket as u64, pairs);
+    let hub = shell::hub();
+    if ticket == 0 {
+        hub.push_launch_opens(pairs);
+        return;
+    }
+    if let Some(files) = hub.files() {
+        files.on_saf_opened(ticket as u64, pairs);
+    }
 }
 
 // SAFETY: Called by `VectorCraftActivity` via JNI when SAF save picker returns a mirror path and URI.

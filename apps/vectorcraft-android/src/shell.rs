@@ -1,11 +1,13 @@
 //! Android `eframe` shell hosting [`VectorcraftApp`].
 
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use craft::host::{AppInfo, Host};
 use craft::platform::clipboard::{ClipboardBackend, ClipboardError, ClipboardImage, Flavor, TEXT};
+use craft::settings::{Location, OpenOptions, SettingsStore, SharedSettings};
 use craft::ui::InstallSpec;
 use craft::ui::shell::embed;
 use craft::window::system::SystemWindows;
@@ -13,7 +15,7 @@ use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use egui::{Event, Key, Modifiers};
 use vectorcraft_engine::Session;
 use vectorcraft_engine::cmd::recovery::{FolderStore, RecoveryStore};
-use vectorcraft_ui_egui::{Services, VectorcraftApp};
+use vectorcraft_ui_egui::{AppSettings, Services, VectorcraftApp, from_app};
 use winit::platform::android::activity::{AndroidApp, AndroidAppWaker};
 
 use crate::files::AndroidFiles;
@@ -24,7 +26,8 @@ use crate::stylus::{AndroidPointers, MotionBatch};
 pub struct ShellHub {
     pointers: Mutex<AndroidPointers>,
     ime_events: Mutex<Vec<Event>>,
-    files: OnceLock<Arc<AndroidFiles>>,
+    files: Mutex<Option<Arc<AndroidFiles>>>,
+    launch_opens: Mutex<Vec<(PathBuf, String)>>,
     ctx: Mutex<Option<egui::Context>>,
     waker: Mutex<Option<AndroidAppWaker>>,
     safe_area_px: Mutex<[f32; 4]>,
@@ -37,7 +40,8 @@ pub fn hub() -> Arc<ShellHub> {
         Arc::new(ShellHub {
             pointers: Mutex::new(AndroidPointers::default()),
             ime_events: Mutex::new(Vec::new()),
-            files: OnceLock::new(),
+            files: Mutex::new(None),
+            launch_opens: Mutex::new(Vec::new()),
             ctx: Mutex::new(None),
             waker: Mutex::new(None),
             safe_area_px: Mutex::new([0.0; 4]),
@@ -86,8 +90,23 @@ impl ShellHub {
         self.wake();
     }
 
-    pub fn files(&self) -> Option<&Arc<AndroidFiles>> {
-        self.files.get()
+    pub fn set_files(&self, files: Arc<AndroidFiles>) {
+        *self.files.lock().unwrap_or_else(|e| e.into_inner()) = Some(files);
+    }
+
+    pub fn files(&self) -> Option<Arc<AndroidFiles>> {
+        self.files.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn push_launch_opens(&self, pairs: Vec<(PathBuf, String)>) {
+        if !pairs.is_empty() {
+            self.launch_opens.lock().unwrap_or_else(|e| e.into_inner()).extend(pairs);
+            self.wake();
+        }
+    }
+
+    pub fn take_launch_opens(&self) -> Vec<(PathBuf, String)> {
+        std::mem::take(&mut *self.launch_opens.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn set_safe_area_insets(&self, insets_px: [f32; 4]) {
@@ -101,7 +120,10 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
     let hub = hub();
     hub.set_waker(android_app.create_waker());
 
-    let recovery_dir = android_app.internal_data_path().map(|p| p.join("recovery"));
+    let data_root = android_app.internal_data_path();
+    let recovery_dir = data_root.as_ref().map(|p| p.join("recovery"));
+    let prefs_dir = data_root.map(|p| p.join("prefs"));
+
     let mut wgpu_options = WgpuConfiguration::default();
     if let WgpuSetup::CreateNew(create) = &mut wgpu_options.wgpu_setup {
         create.instance_descriptor.backends = eframe::wgpu::Backends::VULKAN | eframe::wgpu::Backends::GL;
@@ -126,7 +148,14 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
 
             let wake_hub = Arc::clone(&hub);
             let files = Arc::new(AndroidFiles::new(Arc::new(JniSafBridge), Arc::new(move || wake_hub.wake())));
-            let _ = hub.files.set(Arc::clone(&files));
+            hub.set_files(Arc::clone(&files));
+
+            let location = match prefs_dir {
+                Some(dir) => Location::Dir(dir),
+                None => Location::Memory,
+            };
+            let (store, _) = SettingsStore::<AppSettings>::open_with(OpenOptions::new(location));
+            let settings = SharedSettings::new(store);
 
             let host = Host::builder(AppInfo {
                 id: vectorcraft_ui_egui::os_window::SETTINGS_APP_ID,
@@ -141,9 +170,18 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
             let services = build_services(files, pen, recovery_dir);
             let mut app = VectorcraftApp::new(Session::new(), services);
             app.host = Arc::new(host);
+            let restored_ui = settings.lock().get().ui.clone().sanitized();
+            app.ui = restored_ui;
+            vectorcraft_ui_egui::prefs_dialog::restore(&mut app);
             app.set_touch_screen(true);
             app.adopt_context(ctx);
-            Ok(Box::new(AndroidShell { app, hub: Arc::clone(&hub), ime_open: false }))
+            Ok(Box::new(AndroidShell {
+                app,
+                hub: Arc::clone(&hub),
+                settings,
+                last_prefs_sample: None,
+                ime_open: false,
+            }))
         }),
     )
     .map_err(|e| format!("eframe android error: {e}"))
@@ -152,7 +190,7 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
 fn build_services(
     files: Arc<AndroidFiles>,
     pen: craft::ui::runtime::pen::PenSource,
-    recovery_dir: Option<std::path::PathBuf>,
+    recovery_dir: Option<PathBuf>,
 ) -> Services {
     let write_files = Arc::clone(&files);
     let download_files = Arc::clone(&files);
@@ -184,11 +222,54 @@ fn read_head(path: &str, max: usize) -> Result<Vec<u8>, String> {
 struct AndroidShell {
     app: VectorcraftApp,
     hub: Arc<ShellHub>,
+    settings: SharedSettings<AppSettings>,
+    last_prefs_sample: Option<Instant>,
     ime_open: bool,
+}
+
+impl AndroidShell {
+    fn drain_launch_opens(&mut self) {
+        let queued = self.hub.take_launch_opens();
+        if queued.is_empty() {
+            return;
+        }
+        let files = self.hub.files();
+        for (path, uri) in queued {
+            if let Some(f) = &files {
+                f.register_uri_mapping(path.clone(), uri);
+            }
+            if let Some(path_str) = path.to_str() {
+                let _ = vectorcraft_ui_egui::io::open_reporting(&mut self.app, path_str);
+            }
+        }
+    }
+
+    fn tick_preferences(&mut self) {
+        let now = Instant::now();
+        let confirmed = self.app.take_prefs_changed();
+        let due = confirmed || self.last_prefs_sample.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(2));
+        let mut store = self.settings.lock();
+        if due {
+            self.last_prefs_sample = Some(now);
+            if store.is_persistent() {
+                store.set(from_app(&self.app));
+            }
+        }
+        store.tick(now);
+    }
+
+    fn flush_preferences(&self) {
+        let mut store = self.settings.lock();
+        if store.is_persistent() {
+            store.set(from_app(&self.app));
+            let _ = store.flush();
+        }
+    }
 }
 
 impl eframe::App for AndroidShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_launch_opens();
         self.app.tick(ctx);
         embed::logic(ctx, || self.app.close_decision());
     }
@@ -216,14 +297,29 @@ impl eframe::App for AndroidShell {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         embed::before_ui(ui.ctx(), frame);
         self.app.ui(ui);
-        let wants_ime = ui.ctx().output(|o| o.ime.is_some());
+        self.tick_preferences();
+
+        let (wants_ime, copied) = ui.ctx().output(|o| {
+            let copied = o.commands.iter().find_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+            (o.ime.is_some(), copied)
+        });
+        if let Some(text) = copied {
+            let _ = jni_bridge::set_clipboard_text(&text);
+        }
         if wants_ime != self.ime_open {
             self.ime_open = wants_ime;
             jni_bridge::set_soft_keyboard_visible(wants_ime);
         }
-        if self.hub.pointers.lock().unwrap_or_else(|e| e.into_inner()).has_pending_long_press() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+        if self.hub.pointers.lock().unwrap_or_else(|e| e.into_inner()).has_pending_timer() {
+            ui.ctx().request_repaint_after(Duration::from_millis(20));
         }
+    }
+
+    fn on_exit(&mut self) {
+        self.flush_preferences();
     }
 }
 
@@ -263,7 +359,7 @@ impl ClipboardBackend for AndroidClipboard {
         Ok(None)
     }
 
-    fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, ClipboardError> {
+    fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
         Ok(None)
     }
 

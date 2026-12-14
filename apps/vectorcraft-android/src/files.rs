@@ -1,8 +1,8 @@
 //! Android Storage Access Framework (SAF) file service implementing [`craft::host::Files`].
 //!
-//! Files picked via SAF are mirrored into the app's cache directory so VectorCraft's synchronous
-//! engine readers/writers work on ordinary filesystem paths; writes to mirrored paths automatically
-//! sync back to their `content://` URI.
+//! Files picked via SAF are mirrored into persistent app storage (`filesDir/saf_*`) so VectorCraft's
+//! synchronous engine readers/writers work on ordinary filesystem paths; writes to mirrored paths
+//! automatically sync back to their `content://` URI (including across app restarts).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,9 @@ pub trait SafBridge: Send + Sync {
     fn launch_save(&self, ticket: u64, file_name: &str, mime_type: &str);
     fn launch_folder(&self, _ticket: u64) {}
     fn write_uri(&self, uri: &str, bytes: &[u8]) -> Result<(), String>;
+    fn sync_local_path(&self, _local_path: &Path) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// No-op SAF bridge for headless unit tests.
@@ -44,7 +47,7 @@ struct State {
     detached_saves: HashMap<u64, Vec<u8>>,
 }
 
-/// Android `Files` service backed by local app storage + SAF `content://` mirroring.
+/// Android `Files` service backed by persistent local app storage + SAF `content://` mirroring.
 pub struct AndroidFiles {
     bridge: Arc<dyn SafBridge>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -54,6 +57,13 @@ pub struct AndroidFiles {
 impl AndroidFiles {
     pub fn new(bridge: Arc<dyn SafBridge>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self { bridge, wake, state: Mutex::new(State::default()) }
+    }
+
+    /// Register a `local_path -> content_uri` mapping (used for external `ACTION_VIEW` launch files).
+    pub fn register_uri_mapping(&self, local_path: PathBuf, content_uri: String) {
+        if !content_uri.is_empty() {
+            self.lock_state().uri_by_local_path.insert(local_path, content_uri);
+        }
     }
 
     /// Trigger a detached SAF `ACTION_CREATE_DOCUMENT` export/save (used by `Services::download`).
@@ -94,6 +104,8 @@ impl AndroidFiles {
         let uri = self.lock_state().uri_by_local_path.get(path).cloned();
         if let Some(uri) = uri {
             self.bridge.write_uri(&uri, bytes).map_err(FileError::Other)?;
+        } else {
+            self.bridge.sync_local_path(path).map_err(FileError::Other)?;
         }
         Ok(())
     }
@@ -246,7 +258,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     {
         std::fs::create_dir_all(parent).map_err(|e| with_path(e, path))?;
     }
-    let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".craft_tmp");
+    let tmp = PathBuf::from(tmp_os);
     std::fs::write(&tmp, bytes).map_err(|e| with_path(e, path))?;
     std::fs::rename(&tmp, path).map_err(|e| with_path(e, path))?;
     Ok(())

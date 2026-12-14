@@ -18,7 +18,7 @@ vectorcraft-engine = { workspace = true, features = ["bundled-fonts", "heif"] }
 vectorcraft-ui-egui = { workspace = true }
 vectorcraft-format = { workspace = true }
 vectorcraft-text = { workspace = true }
-craft = { workspace = true, features = ["ui", "keymap", "automation", "platform", "window"] }
+craft = { workspace = true, features = ["ui", "settings", "keymap", "automation", "platform", "window"] }
 egui = { workspace = true }
 egui_extras = { workspace = true }
 serde_json = { workspace = true }
