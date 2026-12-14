@@ -1,8 +1,8 @@
-name: Safe upstream sync
+name: Safe Upstream Sync (Verified APK)
 
 on:
   schedule:
-    - cron: "17,47 * * * *"
+    - cron: "0 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -14,61 +14,202 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  sync:
-    name: Merge upstream safely
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  sync-and-verify:
+    name: Sync upstream & verify Android APK before merging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     env:
       BASE_BRANCH: android-tablet
-      SYNC_BRANCH: upstream-sync
       UPSTREAM_REPO: storytold/vectorcraft
       UPSTREAM_BRANCH: main
+      APP_NAME: VectorCraft
+      ANDROID_CRATE: vectorcraft-android
+      APK_RAW: dist/android/vectorcraft-android-tablet-arm64.apk
+
     steps:
-      - name: Checkout fork branch
+      - name: Checkout fork branch (full history)
         uses: actions/checkout@v4
         with:
           ref: android-tablet
           fetch-depth: 0
           persist-credentials: true
 
-      - name: Configure Git and fetch upstream
+      - name: Fetch upstream and attempt isolated merge
+        id: merge
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
           git fetch origin --prune
-          git fetch upstream "${UPSTREAM_BRANCH}:${UPSTREAM_BRANCH}"
+          git fetch upstream "${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}"
 
-      - name: Merge upstream into isolated sync branch
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          git switch --create "${SYNC_BRANCH}" "origin/${BASE_BRANCH}"
-          if ! git merge --no-edit --no-ff "${UPSTREAM_BRANCH}" -m "chore: sync ${UPSTREAM_REPO} ${UPSTREAM_BRANCH}"; then
-            git merge --abort || true
-            message="Safe upstream sync stopped: conflicts merging ${UPSTREAM_REPO}:${UPSTREAM_BRANCH}. No protected branch was changed. Resolve the conflict manually and rerun this workflow."
-            echo "::error::$message"
-            echo "### Upstream sync conflict" >> "$GITHUB_STEP_SUMMARY"
-            echo "$message" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          if git diff --quiet "origin/${BASE_BRANCH}...HEAD"; then
-            echo "Upstream has no changes to merge."
+          if git merge-base --is-ancestor "refs/remotes/upstream/${UPSTREAM_BRANCH}" "origin/${BASE_BRANCH}"; then
+            echo "has_updates=false" >> "$GITHUB_OUTPUT"
+            echo "### Sincronização com upstream" >> "$GITHUB_STEP_SUMMARY"
+            echo "Nenhuma atualização nova em \`${UPSTREAM_REPO}:${UPSTREAM_BRANCH}\`." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-      - name: Publish isolated branch and open pull request
+          git checkout -B sync-verify "origin/${BASE_BRANCH}"
+          set +e
+          git merge --no-commit --no-ff "refs/remotes/upstream/${UPSTREAM_BRANCH}"
+          MERGE_RC=$?
+          set -e
+
+          for protected in "apps/${ANDROID_CRATE}" "packaging/android" ".github/workflows/android-apk.yml" ".github/workflows/upstream-sync.yml" "README_ANDROID.md"; do
+            if git cat-file -e "origin/${BASE_BRANCH}:${protected}" 2>/dev/null; then
+              git checkout "origin/${BASE_BRANCH}" -- "${protected}" || true
+              git add "${protected}" || true
+            fi
+          done
+
+          for wf in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [[ -e "$wf" ]] || continue
+            base="$(basename "$wf")"
+            if [[ "$base" != "android-apk.yml" && "$base" != "upstream-sync.yml" ]]; then
+              git rm -f --ignore-unmatch "$wf" || rm -f "$wf"
+            fi
+          done
+
+          if git diff --name-only --diff-filter=U | grep -qx "Cargo.lock"; then
+            git checkout --theirs -- Cargo.lock || true
+            git add Cargo.lock || true
+          fi
+
+          CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+          if [[ -n "$CONFLICTS" ]]; then
+            git merge --abort || true
+            echo "has_updates=false" >> "$GITHUB_OUTPUT"
+            echo "### Sincronização pausada por conflito (branch android-tablet preservada)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Os seguintes arquivos tiveram conflito com \`${UPSTREAM_REPO}:${UPSTREAM_BRANCH}\` e precisam de revisão manual:" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "$CONFLICTS" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Conflitos detectados ao mesclar ${UPSTREAM_REPO}:${UPSTREAM_BRANCH}. A branch ${BASE_BRANCH} não foi alterada."
+            exit 1
+          fi
+
+          if [[ $MERGE_RC -ne 0 ]] || ! git diff --cached --quiet; then
+            git commit --no-edit -m "Sincroniza atualizações do repositório original (${UPSTREAM_REPO})"
+          fi
+
+          if git diff --quiet "origin/${BASE_BRANCH}...HEAD"; then
+            echo "has_updates=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          UP_COUNT="$(git rev-list --count "${OLD_BASE}..refs/remotes/upstream/${UPSTREAM_BRANCH}")"
+          echo "up_count=${UP_COUNT}" >> "$GITHUB_OUTPUT"
+          echo "has_updates=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux build headers
+        if: steps.merge.outputs.has_updates == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
+            libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev \
+            zip unzip
+
+      - name: Install Rust 1.95.0 toolchain & aarch64-linux-android target
+        if: steps.merge.outputs.has_updates == 'true'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+          targets: aarch64-linux-android
+          components: clippy, rustfmt
+
+      - name: Cache Cargo dependencies
+        if: steps.merge.outputs.has_updates == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        if: steps.merge.outputs.has_updates == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Ensure Android SDK platform 35, build-tools 35.0.0, and NDK
+        if: steps.merge.outputs.has_updates == 'true'
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$SDK" -name sdkmanager -type f | head -n 1)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Verify layering, Clippy & unit tests on merged branch
+        if: steps.merge.outputs.has_updates == 'true'
+        run: |
+          cargo xtask layers
+          cargo xtask ui-commands --check
+          cargo clippy --no-deps -p "${ANDROID_CRATE}" --lib -- -D warnings
+          cargo ndk -t arm64-v8a --platform 26 clippy --no-deps -p "${ANDROID_CRATE}" --lib -- -D warnings
+          cargo test -p "${ANDROID_CRATE}" --lib
+
+      - name: Build, align, sign, and verify ARM64 Tablet APK
+        if: steps.merge.outputs.has_updates == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_SIGNING_KEYSTORE_B64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_B64 }}
+          ANDROID_SIGNING_STOREPASS: ${{ secrets.ANDROID_SIGNING_STOREPASS }}
+          ANDROID_SIGNING_KEYPASS: ${{ secrets.ANDROID_SIGNING_KEYPASS }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+        run: |
+          chmod +x packaging/android/build-apk.sh
+          bash packaging/android/build-apk.sh
+          test -s "${APK_RAW}"
+          unzip -l "${APK_RAW}" | grep -E "classes.dex|lib/arm64-v8a/libvectorcraft_android.so|AndroidManifest.xml"
+
+      - name: Promote verified merge to android-tablet & prepare Release
+        if: steps.merge.outputs.has_updates == 'true'
+        id: promote
         run: |
           set -euo pipefail
-          git push --force-with-lease origin "HEAD:${SYNC_BRANCH}"
-          number=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$SYNC_BRANCH" --base "$BASE_BRANCH" --json number --jq '.[0].number // empty')
-          if [ -z "$number" ]; then
-            gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE_BRANCH" --head "$SYNC_BRANCH" \
-              --title "chore: sync ${UPSTREAM_REPO}:${UPSTREAM_BRANCH}" \
-              --body "This PR was created by the safe upstream sync workflow. It merges upstream changes into an isolated branch and preserves the fork's own commits. Review and merge only after the fork's Android changes and checks pass."
-          else
-            echo "Updating existing sync PR #$number"
+          if ! git diff --quiet Cargo.lock; then
+            git add Cargo.lock
+            git commit --amend --no-edit
           fi
+
+          OLD_BASE="$(git rev-parse "origin/${BASE_BRANCH}")"
+          git push origin "HEAD:${BASE_BRANCH}"
+
+          LAST_MINOR="$(git tag -l 'v1.*' | sed 's/^v1\.//' | grep -E '^[0-9]+$' | sort -n | tail -n 1 || true)"
+          BASE_MINOR="${LAST_MINOR:-1}"
+          LAST_PATCH="$(git tag -l "v1.${BASE_MINOR}.*" | sed "s/^v1\.${BASE_MINOR}\.//" | grep -E '^[0-9]+$' | sort -n | tail -n 1 || true)"
+          NEXT_PATCH=$(( ${LAST_PATCH:-0} + 1 ))
+          TAG_NAME="v1.${BASE_MINOR}.${NEXT_PATCH}"
+          APK_FILE="${APP_NAME}-${TAG_NAME}.apk"
+
+          cp "${APK_RAW}" "dist/android/${APK_FILE}"
+          {
+            echo "## Novidades desta atualização (${APP_NAME} ${TAG_NAME})"
+            echo ""
+            echo "- Sincronizado com **${{ steps.merge.outputs.up_count }}** novas atualizações de \`${UPSTREAM_REPO}\` após verificação completa do APK Android (xtask, Clippy, testes e assinatura 16 KB)."
+            echo ""
+            echo "### Principais mudanças incorporadas:"
+            git log --no-merges -n 15 --pretty=format:"- %s" "${OLD_BASE}..refs/remotes/upstream/${UPSTREAM_BRANCH}" || true
+            echo ""
+            echo ""
+            echo "---"
+            echo "Instale o arquivo **${APK_FILE}** diretamente no seu tablet Android."
+          } > RELEASE_NOTES.md
+
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_path=dist/android/${APK_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Create verified GitHub Release
+        if: steps.merge.outputs.has_updates == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.promote.outputs.tag_name }}
+          name: ${{ env.APP_NAME }} ${{ steps.promote.outputs.tag_name }}
+          target_commitish: ${{ env.BASE_BRANCH }}
+          body_path: RELEASE_NOTES.md
+          files: ${{ steps.promote.outputs.apk_path }}
+          prerelease: true
