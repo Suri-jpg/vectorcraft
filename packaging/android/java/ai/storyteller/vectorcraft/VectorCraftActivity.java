@@ -7,6 +7,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -14,10 +15,14 @@ import android.os.Bundle;
 import android.os.FileObserver;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.system.Os;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Selection;
 import android.text.TextWatcher;
+import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -29,6 +34,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.MimeTypeMap;
 import android.widget.EditText;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -67,9 +73,12 @@ public class VectorCraftActivity extends NativeActivity {
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService syncScheduler = Executors.newSingleThreadScheduledExecutor();
 
+    private static final int REQ_SHARED_FONTS = 0x4F01;
+    private static final String PREFS_SHARED_FONTS = "craft_shared_fonts";
     private int nextReq = 1;
     private EditText imeBridge;
     private boolean resettingImeText = false;
+    private boolean lastHardwareKeyboard = false;
     private volatile String cachedClipboardText = null;
     private ClipboardManager.OnPrimaryClipChangedListener clipListener;
     private FileObserver safSavesObserver;
@@ -83,9 +92,12 @@ public class VectorCraftActivity extends NativeActivity {
     private static native void nativeOnSafSaved(long ticket, String localPath, String contentUri);
     private static native void nativeOnSafCancelled(long ticket);
     private static native void nativeOnSafeAreaInsets(int left, int top, int right, int bottom);
+    private static native void nativeOnHardwareKeyboardChanged(boolean connected);
+    private static native void nativeOnAppPause();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        initSharedFontsEnv();
         super.onCreate(savedInstanceState);
         // Route MotionEvents and KeyEvents through Java so full S Pen tilt, pressure,
         // eraser, barrel button, and 240 Hz historical samples reach Rust intact.
@@ -95,7 +107,171 @@ public class VectorCraftActivity extends NativeActivity {
         initSafSync();
         installImeBridge();
         applyTabletImmersiveMode();
+        updateHardwareKeyboardState(getResources().getConfiguration(), true);
         handleLaunchIntent(getIntent());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateHardwareKeyboardState(getResources().getConfiguration(), false);
+        syncSharedFontsAsync(false);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateHardwareKeyboardState(newConfig, false);
+    }
+
+    private void updateHardwareKeyboardState(Configuration cfg, boolean forceNotify) {
+        boolean connected = cfg != null
+                && cfg.keyboard != Configuration.KEYBOARD_NOKEYS
+                && cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
+        if (!connected) {
+            for (int devId : InputDevice.getDeviceIds()) {
+                InputDevice dev = InputDevice.getDevice(devId);
+                if (dev != null
+                        && !dev.isVirtual()
+                        && dev.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                    connected = true;
+                    break;
+                }
+            }
+        }
+        if (forceNotify || connected != lastHardwareKeyboard) {
+            lastHardwareKeyboard = connected;
+            nativeOnHardwareKeyboardChanged(connected);
+        }
+    }
+
+    public void performHaptic(final int kind) {
+        runOnUiThread(() -> {
+            View decor = getWindow().getDecorView();
+            if (decor == null) {
+                return;
+            }
+            int code = kind == 2
+                    ? HapticFeedbackConstants.LONG_PRESS
+                    : (kind == 1 ? HapticFeedbackConstants.KEYBOARD_TAP : HapticFeedbackConstants.CLOCK_TICK);
+            decor.performHapticFeedback(code, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+        });
+    }
+
+    private File sharedFontsDir() {
+        File dir = new File(getFilesDir(), ".local/share/fonts");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private void initSharedFontsEnv() {
+        try {
+            File home = getFilesDir();
+            File xdg = new File(home, ".local/share");
+            sharedFontsDir();
+            Os.setenv("HOME", home.getAbsolutePath(), true);
+            Os.setenv("XDG_DATA_HOME", xdg.getAbsolutePath(), true);
+        } catch (Throwable ignored) {
+        }
+        syncSharedFontsAsync(false);
+    }
+
+    public void openSharedFontsPicker() {
+        runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            try {
+                startActivityForResult(intent, REQ_SHARED_FONTS);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void syncSharedFontsAsync(final boolean notifyUser) {
+        String saved = getSharedPreferences(PREFS_SHARED_FONTS, MODE_PRIVATE).getString("tree_uri", null);
+        if (saved == null || saved.isEmpty()) {
+            return;
+        }
+        final Uri treeUri = Uri.parse(saved);
+        ioExecutor.execute(() -> {
+            int count = mirrorSharedFontsTree(treeUri, sharedFontsDir());
+            if (notifyUser) {
+                runOnUiThread(() -> Toast.makeText(
+                        this,
+                        "Pasta de fontes vinculada: " + count + " fonte(s) sincronizada(s)",
+                        Toast.LENGTH_LONG
+                ).show());
+            }
+        });
+    }
+
+    private int mirrorSharedFontsTree(Uri treeUri, File targetDir) {
+        int copied = 0;
+        try {
+            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            copied = mirrorFontDocChildren(treeUri, rootDocId, targetDir, 0);
+        } catch (Throwable ignored) {
+        }
+        return copied;
+    }
+
+    private int mirrorFontDocChildren(Uri treeUri, String parentDocId, File targetDir, int depth) {
+        if (depth > 4) {
+            return 0;
+        }
+        int count = 0;
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] proj = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+        };
+        try (Cursor c = getContentResolver().query(childrenUri, proj, null, null, null)) {
+            if (c == null) {
+                return 0;
+            }
+            while (c.moveToNext()) {
+                String docId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                long size = c.isNull(3) ? -1L : c.getLong(3);
+                if (name == null || name.isEmpty()) {
+                    continue;
+                }
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    count += mirrorFontDocChildren(treeUri, docId, targetDir, depth + 1);
+                    continue;
+                }
+                String lower = name.toLowerCase();
+                if (!(lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")
+                        || lower.endsWith(".otc") || lower.endsWith(".woff") || lower.endsWith(".woff2"))) {
+                    continue;
+                }
+                File out = new File(targetDir, name.replaceAll("[^a-zA-Z0-9._-]", "_"));
+                if (out.exists() && size > 0 && out.length() == size) {
+                    count++;
+                    continue;
+                }
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                try (InputStream in = getContentResolver().openInputStream(docUri);
+                     OutputStream os = new FileOutputStream(out)) {
+                    if (in != null) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            os.write(buf, 0, n);
+                        }
+                        count++;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return count;
     }
 
     @Override
@@ -106,6 +282,7 @@ public class VectorCraftActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        nativeOnAppPause();
         flushSafTargetsAsync();
         super.onPause();
     }
@@ -296,6 +473,16 @@ public class VectorCraftActivity extends NativeActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int keyCode = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getDeviceId() != KeyCharacterMap.VIRTUAL_KEYBOARD) {
+            InputDevice dev = event.getDevice();
+            if (dev != null
+                    && !dev.isVirtual()
+                    && dev.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+                    && !lastHardwareKeyboard) {
+                lastHardwareKeyboard = true;
+                nativeOnHardwareKeyboardChanged(true);
+            }
+        }
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             return super.dispatchKeyEvent(event);
         }
@@ -731,6 +918,15 @@ public class VectorCraftActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SHARED_FONTS) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri uri = data.getData();
+                takePersistablePermission(uri, false);
+                getSharedPreferences(PREFS_SHARED_FONTS, MODE_PRIVATE).edit().putString("tree_uri", uri.toString()).apply();
+                syncSharedFontsAsync(true);
+            }
+            return;
+        }
         Long ticket = pendingTickets.remove(requestCode);
         String saveName = pendingSaveNames.remove(requestCode);
         if (ticket == null) {
@@ -796,23 +992,47 @@ public class VectorCraftActivity extends NativeActivity {
         });
     }
 
+    @SuppressWarnings("deprecation")
     private void handleLaunchIntent(Intent intent) {
-        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+        if (intent == null) {
             return;
         }
-        Uri uri = intent.getData();
-        if (uri == null) {
+        String action = intent.getAction();
+        final List<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
+            uris.add(intent.getData());
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (u != null) {
+                uris.add(u);
+            }
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) {
+                uris.addAll(list);
+            }
+        }
+        if (uris.isEmpty()) {
             return;
         }
         ioExecutor.execute(() -> {
-            boolean writable = takePersistablePermission(uri, true);
-            File mirrored = copyUriToImports(0L, uri);
-            if (mirrored != null) {
-                String localPath = mirrored.getAbsolutePath();
-                if (writable) {
-                    registerSafFileTarget(localPath, uri);
+            List<String> localPaths = new ArrayList<>();
+            List<String> uriStrings = new ArrayList<>();
+            long idx = 0L;
+            for (Uri uri : uris) {
+                boolean writable = takePersistablePermission(uri, true);
+                File mirrored = copyUriToImports(idx++, uri);
+                if (mirrored != null) {
+                    String localPath = mirrored.getAbsolutePath();
+                    if (writable) {
+                        registerSafFileTarget(localPath, uri);
+                    }
+                    localPaths.add(localPath);
+                    uriStrings.add(uri.toString());
                 }
-                nativeOnSafOpened(0L, new String[]{localPath}, new String[]{uri.toString()});
+            }
+            if (!localPaths.isEmpty()) {
+                nativeOnSafOpened(0L, localPaths.toArray(new String[0]), uriStrings.toArray(new String[0]));
             }
         });
     }

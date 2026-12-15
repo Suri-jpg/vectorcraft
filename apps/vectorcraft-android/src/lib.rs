@@ -2,6 +2,7 @@
 
 pub mod files;
 pub mod stylus;
+pub mod touch_modifiers;
 
 #[cfg(target_os = "android")]
 mod jni_bridge;

@@ -292,3 +292,36 @@ pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativ
 ) {
     shell::hub().set_safe_area_insets([left.max(0) as f32, top.max(0) as f32, right.max(0) as f32, bottom.max(0) as f32]);
 }
+
+pub fn perform_haptic(kind: i32) {
+    let _ = with_activity(|env, act| {
+        env.call_method(act, "performHaptic", "(I)V", &[JValue::Int(kind)]).map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
+pub fn open_shared_fonts_picker() {
+    let _ = with_activity(|env, act| {
+        env.call_method(act, "openSharedFontsPicker", "()V", &[]).map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
+// SAFETY: Called by `VectorCraftActivity` via JNI when an external hardware keyboard connects or disconnects.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativeOnHardwareKeyboardChanged(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    connected: jboolean,
+) {
+    shell::hub().set_hardware_keyboard(connected != 0);
+}
+
+// SAFETY: Called by `VectorCraftActivity` via JNI from `onPause` to flush preferences and state.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativeOnAppPause(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) {
+    shell::hub().request_pause_flush();
+}

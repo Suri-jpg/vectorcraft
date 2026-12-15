@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use craft::behavior::PointerSample;
 use craft::ui::runtime::pen::PenSource;
-use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
 use vectorcraft_ui_egui::touch::{self, Source};
 
 /// Separate `TouchDeviceId`s prevent egui from interpreting a stylus + palm as a two-finger pinch.
@@ -119,6 +119,12 @@ pub struct AndroidPointers {
     deferred_release: Option<(Pos2, PointerButton, u8)>,
     primary: Option<i32>,
     button: Option<PointerButton>,
+    multi_tap_start: Option<Instant>,
+    multi_tap_max_fingers: usize,
+    multi_tap_origins: Vec<(i32, Pos2)>,
+    multi_tap_invalidated: bool,
+    radial_trigger: Option<Pos2>,
+    haptics: Vec<i32>,
     eraser: bool,
     source: PenSource,
 }
@@ -136,6 +142,14 @@ impl AndroidPointers {
         self.pending_tap.is_some()
             || self.deferred_release.is_some()
             || (self.finger_down.is_some() && !self.long_press_fired)
+    }
+
+    pub fn take_radial_trigger(&mut self) -> Option<Pos2> {
+        self.radial_trigger.take()
+    }
+
+    pub fn take_haptics(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.haptics)
     }
 
     pub fn has_pending_long_press(&self) -> bool {
@@ -324,6 +338,16 @@ impl AndroidPointers {
                 out.push(Event::PointerGone);
             }
             self.two_finger_active = true;
+            if self.multi_tap_start.is_none() {
+                self.multi_tap_start = Some(Instant::now());
+                self.multi_tap_invalidated = false;
+                self.multi_tap_origins = self.fingers.clone();
+            } else if !self.multi_tap_invalidated
+                && !self.multi_tap_origins.iter().any(|(f, _)| *f == id)
+            {
+                self.multi_tap_origins.push((id, pos));
+            }
+            self.multi_tap_max_fingers = self.multi_tap_max_fingers.max(self.fingers.len());
             let (mid, dist) = two_finger_metrics(&self.fingers);
             self.prev_mid = Some(mid);
             self.prev_dist = Some(dist);
@@ -350,6 +374,11 @@ impl AndroidPointers {
         }
         touch::set_source(Source::Finger);
         if self.two_finger_active {
+            if !self.multi_tap_invalidated
+                && self.multi_tap_origins.iter().any(|(f, start)| *f == id && pos.distance(*start) > 18.0)
+            {
+                self.multi_tap_invalidated = true;
+            }
             out.push(touch_ev(FINGER_DEVICE, id, TouchPhase::Move, pos, force));
             self.emit_two_finger_wheel_and_zoom(out);
             return;
@@ -421,6 +450,32 @@ impl AndroidPointers {
             self.prev_dist = None;
         }
         if self.fingers.is_empty() {
+            if action != ACTION_CANCEL
+                && let Some(t0) = self.multi_tap_start.take()
+                && !self.multi_tap_invalidated
+                && t0.elapsed() <= Duration::from_millis(260)
+            {
+                if self.multi_tap_max_fingers == 2 {
+                    let m = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+                    out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers: m });
+                    out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: false, repeat: false, modifiers: m });
+                    self.haptics.push(1);
+                } else if self.multi_tap_max_fingers == 3 {
+                    let m = Modifiers { ctrl: true, command: true, shift: true, ..Modifiers::NONE };
+                    out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers: m });
+                    out.push(Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: false, repeat: false, modifiers: m });
+                    self.haptics.push(1);
+                } else if self.multi_tap_max_fingers >= 4 {
+                    let n = self.multi_tap_origins.len().max(1) as f32;
+                    let sum = self.multi_tap_origins.iter().fold(egui::Vec2::ZERO, |acc, (_, p)| acc + p.to_vec2());
+                    self.radial_trigger = Some((sum / n).to_pos2());
+                    self.haptics.push(2);
+                }
+            }
+            self.multi_tap_start = None;
+            self.multi_tap_max_fingers = 0;
+            self.multi_tap_origins.clear();
+            self.multi_tap_invalidated = false;
             self.two_finger_active = false;
             self.finger_down = None;
             self.long_press_fired = false;

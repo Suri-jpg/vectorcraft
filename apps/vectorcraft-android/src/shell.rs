@@ -2,6 +2,7 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,7 @@ use winit::platform::android::activity::{AndroidApp, AndroidAppWaker};
 use crate::files::AndroidFiles;
 use crate::jni_bridge::{self, JniSafBridge};
 use crate::stylus::{AndroidPointers, MotionBatch};
+use crate::touch_modifiers::TouchModifiersState;
 
 /// Global shell state shared between `eframe`'s UI thread and JNI callbacks from `VectorCraftActivity`.
 pub struct ShellHub {
@@ -31,6 +33,8 @@ pub struct ShellHub {
     ctx: Mutex<Option<egui::Context>>,
     waker: Mutex<Option<AndroidAppWaker>>,
     safe_area_px: Mutex<[f32; 4]>,
+    hardware_keyboard: AtomicBool,
+    pause_flush: AtomicBool,
 }
 
 static HUB: OnceLock<Arc<ShellHub>> = OnceLock::new();
@@ -45,6 +49,8 @@ pub fn hub() -> Arc<ShellHub> {
             ctx: Mutex::new(None),
             waker: Mutex::new(None),
             safe_area_px: Mutex::new([0.0; 4]),
+            hardware_keyboard: AtomicBool::new(false),
+            pause_flush: AtomicBool::new(false),
         })
     }))
 }
@@ -113,6 +119,24 @@ impl ShellHub {
         *self.safe_area_px.lock().unwrap_or_else(|e| e.into_inner()) = insets_px;
         self.wake();
     }
+
+    pub fn set_hardware_keyboard(&self, connected: bool) {
+        self.hardware_keyboard.store(connected, Ordering::Relaxed);
+        self.wake();
+    }
+
+    pub fn hardware_keyboard(&self) -> bool {
+        self.hardware_keyboard.load(Ordering::Relaxed)
+    }
+
+    pub fn request_pause_flush(&self) {
+        self.pause_flush.store(true, Ordering::Relaxed);
+        self.wake();
+    }
+
+    pub fn take_pause_flush(&self) -> bool {
+        self.pause_flush.swap(false, Ordering::Relaxed)
+    }
 }
 
 /// Start `eframe` on Android with Vulkan (and OpenGL ES fallback) and tablet services.
@@ -122,6 +146,7 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
 
     let data_root = android_app.internal_data_path();
     let recovery_dir = data_root.as_ref().map(|p| p.join("recovery"));
+    let tm_prefs_path = data_root.as_ref().map(|p| p.join("touch_modifiers.cfg"));
     let prefs_dir = data_root.map(|p| p.join("prefs"));
 
     let mut wgpu_options = WgpuConfiguration::default();
@@ -175,12 +200,19 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
             vectorcraft_ui_egui::prefs_dialog::restore(&mut app);
             app.set_touch_screen(true);
             app.adopt_context(ctx);
+            let mut touch_mods = TouchModifiersState::default();
+            if let Some(ref p) = tm_prefs_path {
+                touch_mods.load_prefs(p);
+            }
+            touch_mods.set_hardware_keyboard(hub.hardware_keyboard());
             Ok(Box::new(AndroidShell {
                 app,
                 hub: Arc::clone(&hub),
                 settings,
                 last_prefs_sample: None,
                 ime_open: false,
+                touch_mods,
+                tm_prefs_path,
             }))
         }),
     )
@@ -225,6 +257,8 @@ struct AndroidShell {
     settings: SharedSettings<AppSettings>,
     last_prefs_sample: Option<Instant>,
     ime_open: bool,
+    touch_mods: TouchModifiersState,
+    tm_prefs_path: Option<PathBuf>,
 }
 
 impl AndroidShell {
@@ -270,6 +304,12 @@ impl AndroidShell {
 impl eframe::App for AndroidShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_launch_opens();
+        if self.hub.take_pause_flush() {
+            if let Some(ref p) = self.tm_prefs_path {
+                self.touch_mods.save_prefs(p);
+            }
+            self.flush_preferences();
+        }
         self.app.tick(ctx);
         embed::logic(ctx, || self.app.close_decision());
     }
@@ -284,19 +324,57 @@ impl eframe::App for AndroidShell {
             right: r / scale,
             bottom: b / scale,
         }));
-        let mut ptr_events = self.hub.pointers.lock().unwrap_or_else(|e| e.into_inner()).drain_events(ppp);
+        let (mut ptr_events, radial_pos, ptr_haptics) = {
+            let mut p = self.hub.pointers.lock().unwrap_or_else(|e| e.into_inner());
+            let evs = p.drain_events(ppp);
+            let rad = p.take_radial_trigger();
+            let haps = p.take_haptics();
+            (evs, rad, haps)
+        };
         raw.events.append(&mut ptr_events);
+        if let Some(pos) = radial_pos {
+            self.touch_mods.toggle_radial(pos);
+        }
+        for kind in ptr_haptics {
+            jni_bridge::perform_haptic(kind);
+        }
         let mut ime = self.hub.ime_events.lock().unwrap_or_else(|e| e.into_inner());
         raw.events.append(&mut *ime);
         drop(ime);
 
+        self.touch_mods.set_hardware_keyboard(self.hub.hardware_keyboard());
+        self.touch_mods.apply_to_raw_input(raw);
         self.app.raw_input(ctx, raw);
         embed::before_input(ctx, |out| self.app.frame_input(out));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let narrow = ui.ctx().content_rect().width() < 860.0;
+        self.touch_mods.compact = narrow;
+        ui.ctx().all_styles_mut(|s| {
+            s.interaction.selectable_labels = false;
+            s.interaction.resize_grab_radius_side = 12.0;
+            s.interaction.resize_grab_radius_corner = 16.0;
+            s.spacing.interact_size.y = s.spacing.interact_size.y.max(if narrow { 25.0 } else { 28.0 });
+            s.spacing.scroll.bar_width = if narrow { 10.0 } else { 12.0 };
+            s.spacing.scroll.floating_width = if narrow { 8.0 } else { 10.0 };
+        });
         embed::before_ui(ui.ctx(), frame);
+        self.touch_mods.show_docked(ui);
         self.app.ui(ui);
+        self.touch_mods.show_overlay(ui.ctx());
+        for kind in self.touch_mods.take_haptics() {
+            jni_bridge::perform_haptic(kind);
+        }
+        if self.touch_mods.font_folder_requested {
+            self.touch_mods.font_folder_requested = false;
+            jni_bridge::open_shared_fonts_picker();
+        }
+        if self.touch_mods.dirty
+            && let Some(ref p) = self.tm_prefs_path
+        {
+            self.touch_mods.save_prefs(p);
+        }
         self.tick_preferences();
 
         let (wants_ime, copied) = ui.ctx().output(|o| {
