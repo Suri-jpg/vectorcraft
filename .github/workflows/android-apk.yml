@@ -83,6 +83,8 @@ jobs:
           ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
         run: |
           chmod +x packaging/android/build-apk.sh
+          export ANDROID_VERSION_CODE=$(( 10000 + ${{ github.run_number }} * 100 ))
+          export ANDROID_VERSION_NAME="1.${{ github.run_number }}"
           bash packaging/android/build-apk.sh
           unzip -l dist/android/vectorcraft-android-tablet-arm64.apk | grep -E "classes.dex|lib/arm64-v8a/libvectorcraft_android.so|AndroidManifest.xml"
 
