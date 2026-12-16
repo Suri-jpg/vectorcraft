@@ -330,49 +330,53 @@ impl TouchModifiersState {
         *slot != prev && matches!(*slot, ModSlot::Latched | ModSlot::Off)
     }
 
-    /// Show docked panel inside `ui` BEFORE the main app UI so it reserves real layout space.
-    pub fn show_docked(&mut self, ui: &mut Ui) {
+    /// Reserve and draw the modifier bar when docked to a screen edge (`Bottom`, `Left`, `Right`, `Top`).
+    /// Returns the remaining rect for the main app UI.
+    pub fn show_docked(&mut self, ui: &mut Ui, body: Rect) -> Rect {
         if !self.is_shown() || self.dock_mode == TouchDockMode::Floating {
-            return;
+            return body;
         }
         let pal = Palette::from_ui(ui);
         let center = ui.ctx().content_rect().center();
-        let frame = egui::Frame::new()
-            .fill(pal.panel_bg)
-            .stroke(Stroke::new(1.0, pal.separator))
-            .inner_margin(egui::Margin::symmetric(6, 4));
-        match self.dock_mode {
+        let (bar_rect, remaining, border_line) = match self.dock_mode {
             TouchDockMode::Bottom => {
-                egui::TopBottomPanel::bottom("vc_touch_modifiers_docked")
-                    .frame(frame)
-                    .resizable(false)
-                    .show_inside(ui, |ui| draw_controls(self, ui, &pal, false, center));
+                let h = if self.collapsed { 26.0 } else { 42.0 };
+                let bar = Rect::from_min_max(pos2(body.min.x, (body.max.y - h).max(body.min.y)), body.max);
+                let rem = Rect::from_min_max(body.min, pos2(body.max.x, (bar.min.y - 1.0).max(body.min.y)));
+                (bar, rem, [pos2(bar.min.x, bar.min.y), pos2(bar.max.x, bar.min.y)])
             }
             TouchDockMode::Top => {
-                egui::TopBottomPanel::top("vc_touch_modifiers_docked")
-                    .frame(frame)
-                    .resizable(false)
-                    .show_inside(ui, |ui| draw_controls(self, ui, &pal, false, center));
+                let h = if self.collapsed { 26.0 } else { 42.0 };
+                let bar = Rect::from_min_max(body.min, pos2(body.max.x, (body.min.y + h).min(body.max.y)));
+                let rem = Rect::from_min_max(pos2(body.min.x, (bar.max.y + 1.0).min(body.max.y)), body.max);
+                (bar, rem, [pos2(bar.min.x, bar.max.y), pos2(bar.max.x, bar.max.y)])
             }
             TouchDockMode::Left => {
-                egui::SidePanel::left("vc_touch_modifiers_docked")
-                    .frame(frame)
-                    .resizable(false)
-                    .show_inside(ui, |ui| draw_controls(self, ui, &pal, true, center));
+                let w = if self.collapsed { 26.0 } else { 62.0 };
+                let bar = Rect::from_min_max(body.min, pos2((body.min.x + w).min(body.max.x), body.max.y));
+                let rem = Rect::from_min_max(pos2((bar.max.x + 1.0).min(body.max.x), body.min.y), body.max);
+                (bar, rem, [pos2(bar.max.x, bar.min.y), pos2(bar.max.x, bar.max.y)])
             }
             TouchDockMode::Right => {
-                egui::SidePanel::right("vc_touch_modifiers_docked")
-                    .frame(frame)
-                    .resizable(false)
-                    .show_inside(ui, |ui| draw_controls(self, ui, &pal, true, center));
+                let w = if self.collapsed { 26.0 } else { 62.0 };
+                let bar = Rect::from_min_max(pos2((body.max.x - w).max(body.min.x), body.min.y), body.max);
+                let rem = Rect::from_min_max(body.min, pos2((bar.min.x - 1.0).max(body.min.x), body.max.y));
+                (bar, rem, [pos2(bar.min.x, bar.min.y), pos2(bar.min.x, bar.max.y)])
             }
-            TouchDockMode::Floating => {}
-        }
+            TouchDockMode::Floating => return body,
+        };
+        let p = ui.painter();
+        p.rect_filled(bar_rect, 0.0, pal.panel_bg);
+        p.line_segment(border_line, Stroke::new(1.0, pal.separator));
+        let inner = bar_rect.shrink2(vec2(6.0, 4.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt("vc_touch_modifiers_docked"));
+        draw_controls(self, &mut child, &pal, self.dock_mode.is_vertical(), center);
+        remaining
     }
 
     /// Show floating bar (when `Floating`) and radial quick-menu (when open).
-    pub fn show_overlay(&mut self, ctx: &egui::Context) {
-        let pal = Palette::from_ctx(ctx);
+    pub fn show_overlay(&mut self, ctx: &egui::Context, visuals: &egui::Visuals) {
+        let pal = Palette::from_visuals(visuals);
         let screen = ctx.content_rect();
         if self.radial_open {
             show_radial_menu(self, ctx, &pal, screen);
@@ -451,10 +455,6 @@ impl Palette {
 
     fn from_ui(ui: &Ui) -> Self {
         Self::from_visuals(ui.visuals())
-    }
-
-    fn from_ctx(ctx: &egui::Context) -> Self {
-        Self::from_visuals(&ctx.style().visuals)
     }
 }
 

@@ -325,3 +325,13 @@ pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativ
 ) {
     shell::hub().request_pause_flush();
 }
+
+// SAFETY: Called by `VectorCraftActivity` via JNI after shared fonts finish mirroring to disk.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_storyteller_vectorcraft_VectorCraftActivity_nativeOnFontsSynced(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    _paths: JObjectArray<'_>,
+) {
+    shell::hub().wake();
+}

@@ -49,6 +49,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 public class VectorCraftActivity extends NativeActivity {
     static {
@@ -94,6 +96,7 @@ public class VectorCraftActivity extends NativeActivity {
     private static native void nativeOnSafeAreaInsets(int left, int top, int right, int bottom);
     private static native void nativeOnHardwareKeyboardChanged(boolean connected);
     private static native void nativeOnAppPause();
+    private static native void nativeOnFontsSynced(String[] newPaths);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -196,7 +199,11 @@ public class VectorCraftActivity extends NativeActivity {
         }
         final Uri treeUri = Uri.parse(saved);
         ioExecutor.execute(() -> {
-            int count = mirrorSharedFontsTree(treeUri, sharedFontsDir());
+            List<String> syncedPaths = new ArrayList<>();
+            int count = mirrorSharedFontsTree(treeUri, sharedFontsDir(), syncedPaths);
+            if (!syncedPaths.isEmpty() || notifyUser) {
+                nativeOnFontsSynced(syncedPaths.toArray(new String[0]));
+            }
             if (notifyUser) {
                 runOnUiThread(() -> Toast.makeText(
                         this,
@@ -207,17 +214,65 @@ public class VectorCraftActivity extends NativeActivity {
         });
     }
 
-    private int mirrorSharedFontsTree(Uri treeUri, File targetDir) {
+    private int mirrorSharedFontsTree(Uri treeUri, File targetDir, List<String> addedPaths) {
         int copied = 0;
         try {
             String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
-            copied = mirrorFontDocChildren(treeUri, rootDocId, targetDir, 0);
+            copied = mirrorFontDocChildren(treeUri, rootDocId, targetDir, 0, addedPaths);
         } catch (Throwable ignored) {
         }
         return copied;
     }
 
-    private int mirrorFontDocChildren(Uri treeUri, String parentDocId, File targetDir, int depth) {
+    private static boolean isSupportedFontName(String lower) {
+        return lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")
+                || lower.endsWith(".otc") || lower.endsWith(".woff") || lower.endsWith(".woff2");
+    }
+
+    private int extractFontsFromZip(Uri zipUri, File targetDir, List<String> addedPaths) {
+        int count = 0;
+        try (InputStream raw = getContentResolver().openInputStream(zipUri);
+             ZipInputStream zis = raw != null ? new ZipInputStream(raw) : null) {
+            if (zis == null) {
+                return 0;
+            }
+            ZipEntry entry;
+            byte[] buf = new byte[16384];
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String entryName = entry.getName();
+                if (entryName == null || entryName.contains("__MACOSX/")) {
+                    continue;
+                }
+                int slash = Math.max(entryName.lastIndexOf('/'), entryName.lastIndexOf('\\'));
+                String baseName = slash >= 0 ? entryName.substring(slash + 1) : entryName;
+                if (baseName.startsWith("._") || !isSupportedFontName(baseName.toLowerCase())) {
+                    continue;
+                }
+                File out = new File(targetDir, baseName.replaceAll("[^a-zA-Z0-9._-]", "_"));
+                long sz = entry.getSize();
+                if (out.exists() && sz > 0 && out.length() == sz) {
+                    count++;
+                    continue;
+                }
+                try (OutputStream os = new FileOutputStream(out)) {
+                    int n;
+                    while ((n = zis.read(buf)) > 0) {
+                        os.write(buf, 0, n);
+                    }
+                    addedPaths.add(out.getAbsolutePath());
+                    count++;
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return count;
+    }
+
+    private int mirrorFontDocChildren(Uri treeUri, String parentDocId, File targetDir, int depth, List<String> addedPaths) {
         if (depth > 4) {
             return 0;
         }
@@ -242,12 +297,16 @@ public class VectorCraftActivity extends NativeActivity {
                     continue;
                 }
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    count += mirrorFontDocChildren(treeUri, docId, targetDir, depth + 1);
+                    count += mirrorFontDocChildren(treeUri, docId, targetDir, depth + 1, addedPaths);
                     continue;
                 }
                 String lower = name.toLowerCase();
-                if (!(lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")
-                        || lower.endsWith(".otc") || lower.endsWith(".woff") || lower.endsWith(".woff2"))) {
+                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                if (lower.endsWith(".zip")) {
+                    count += extractFontsFromZip(docUri, targetDir, addedPaths);
+                    continue;
+                }
+                if (!isSupportedFontName(lower)) {
                     continue;
                 }
                 File out = new File(targetDir, name.replaceAll("[^a-zA-Z0-9._-]", "_"));
@@ -255,7 +314,6 @@ public class VectorCraftActivity extends NativeActivity {
                     count++;
                     continue;
                 }
-                Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
                 try (InputStream in = getContentResolver().openInputStream(docUri);
                      OutputStream os = new FileOutputStream(out)) {
                     if (in != null) {
@@ -264,6 +322,7 @@ public class VectorCraftActivity extends NativeActivity {
                         while ((n = in.read(buf)) > 0) {
                             os.write(buf, 0, n);
                         }
+                        addedPaths.add(out.getAbsolutePath());
                         count++;
                     }
                 } catch (Throwable ignored) {
