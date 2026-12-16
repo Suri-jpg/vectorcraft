@@ -392,7 +392,7 @@ impl TouchModifiersState {
         );
         self.origin = Some(clamped);
 
-        egui::Area::new(egui::Id::new("vc_touch_modifiers_float"))
+        egui::Area::new(egui::Id::unique("vc_touch_modifiers_float"))
             .order(Order::Foreground)
             .fixed_pos(clamped)
             .interactable(true)
@@ -480,7 +480,7 @@ fn show_radial_menu(state: &mut TouchModifiersState, ctx: &egui::Context, pal: &
     let mut close = false;
     let mut chosen: Option<QueuedAction> = None;
 
-    egui::Area::new(egui::Id::new("vc_radial_quick_menu"))
+    egui::Area::new(egui::Id::unique("vc_radial_quick_menu"))
         .order(Order::Tooltip)
         .fixed_pos(area_rect.min)
         .interactable(true)
