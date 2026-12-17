@@ -378,8 +378,9 @@ impl TouchModifiersState {
     pub fn show_overlay(&mut self, ctx: &egui::Context, visuals: &egui::Visuals) {
         let pal = Palette::from_visuals(visuals);
         let screen = ctx.content_rect();
-        if self.radial_open {
-            show_radial_menu(self, ctx, &pal, screen);
+        let radial_anim = ctx.animate_bool_with_time(egui::Id::unique("radial-menu-anim"), self.radial_open, 0.16);
+        if self.radial_open || radial_anim > 0.01 {
+            show_radial_menu(self, ctx, &pal, screen, radial_anim);
         }
         if !self.is_shown() || self.dock_mode != TouchDockMode::Floating {
             return;
@@ -458,7 +459,7 @@ impl Palette {
     }
 }
 
-fn show_radial_menu(state: &mut TouchModifiersState, ctx: &egui::Context, pal: &Palette, screen: Rect) {
+fn show_radial_menu(state: &mut TouchModifiersState, ctx: &egui::Context, pal: &Palette, screen: Rect, anim: f32) {
     const ITEMS: [(&str, QueuedAction); 8] = [
         ("SELECT", QueuedAction::SelectTool),
         ("PEN", QueuedAction::PenTool),
