@@ -80,6 +80,7 @@ public class VectorCraftActivity extends NativeActivity {
     private int nextReq = 1;
     private EditText imeBridge;
     private boolean resettingImeText = false;
+    private long lastBackPressMs = 0L;
     private boolean lastHardwareKeyboard = false;
     private volatile String cachedClipboardText = null;
     private ClipboardManager.OnPrimaryClipChangedListener clipListener;
@@ -1227,7 +1228,7 @@ public class VectorCraftActivity extends NativeActivity {
         long now = System.currentTimeMillis();
         if (now - lastBackPressMs < 1800L) {
             nativeOnAppPause();
-            flushSafSavesAsync();
+            flushSafTargetsAsync();
             moveTaskToBack(true);
             return;
         }
