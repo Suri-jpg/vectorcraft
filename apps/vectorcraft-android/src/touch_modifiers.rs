@@ -469,8 +469,9 @@ fn show_radial_menu(state: &mut TouchModifiersState, ctx: &egui::Context, pal: &
         ("UNDO", QueuedAction::Undo),
         ("REDO", QueuedAction::Redo),
     ];
-    let outer_r = 104.0_f32;
-    let inner_r = 28.0_f32;
+    let scale = 0.95 + 0.05 * anim.clamp(0.0, 1.0);
+    let outer_r = 104.0_f32 * scale;
+    let inner_r = 28.0_f32 * scale;
     let raw_center = state.radial_pos.unwrap_or_else(|| screen.center());
     let center = pos2(
         raw_center.x.clamp(screen.min.x + outer_r + 12.0, (screen.max.x - outer_r - 12.0).max(screen.min.x + outer_r + 12.0)),
@@ -489,7 +490,7 @@ fn show_radial_menu(state: &mut TouchModifiersState, ctx: &egui::Context, pal: &
             let c = rect.center();
             let p = ui.painter();
             p.circle_filled(c + vec2(0.0, 4.0), outer_r + 2.0, Color32::from_black_alpha(110));
-            p.circle_filled(c, outer_r, Color32::from_rgba_unmultiplied(pal.panel_bg.r(), pal.panel_bg.g(), pal.panel_bg.b(), 244));
+            p.circle_filled(c, outer_r, Color32::from_rgba_unmultiplied(pal.panel_bg.r(), pal.panel_bg.g(), pal.panel_bg.b(), (244.0 * anim.clamp(0.0, 1.0)) as u8));
             p.circle_stroke(c, outer_r, Stroke::new(1.2, pal.border));
 
             let hover_idx = resp.hover_pos().and_then(|hp| {
@@ -659,13 +660,17 @@ fn hold_or_tap_button(ui: &mut Ui, label: &str, held: bool, pal: &Palette, size:
 }
 
 fn action_button(ui: &mut Ui, label: &str, pal: &Palette, size: Vec2) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (alloc, resp) = ui.allocate_exact_size(size, Sense::click());
+    let rect = if resp.is_pointer_button_down_on() { alloc.shrink(1.5) } else { alloc };
     let bg = if resp.is_pointer_button_down_on() { pal.accent } else if resp.hovered() { pal.hover } else { pal.header_bg };
     let fg = if resp.is_pointer_button_down_on() { Color32::WHITE } else { pal.text };
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(6), bg);
-    p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, Color32::from_white_alpha(20)), StrokeKind::Inside);
     p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(10.5), fg);
+    if label == "FONT" && shared_fonts_active(ui.ctx()) {
+        p.circle_filled(pos2(rect.max.x - 5.0, rect.min.y + 5.0), 2.4, Color32::from_rgb(52, 211, 153));
+    }
     resp.clicked()
 }
 
@@ -750,4 +755,21 @@ mod tests {
         assert!(s2.locked);
         assert_eq!(s2.origin, Some(pos2(40.0, 80.0)));
     }
+}
+
+fn shared_fonts_active(ctx: &egui::Context) -> bool {
+    let key = egui::Id::unique("craft_shared_fonts_active");
+    let time = ctx.input(|i| i.time);
+    let cached: Option<(f64, bool)> = ctx.data(|d| d.get_temp(key));
+    if let Some((at, active)) = cached
+        && (time - at).abs() < 2.0
+    {
+        return active;
+    }
+    let active = std::env::var_os("HOME")
+        .map(|h| std::path::PathBuf::from(h).join(".local/share/fonts"))
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .is_some_and(|mut it| it.next().is_some());
+    ctx.data_mut(|d| d.insert_temp(key, (time, active)));
+    active
 }

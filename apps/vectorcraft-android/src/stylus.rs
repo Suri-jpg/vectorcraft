@@ -375,7 +375,7 @@ impl AndroidPointers {
         touch::set_source(Source::Finger);
         if self.two_finger_active {
             if !self.multi_tap_invalidated
-                && self.multi_tap_origins.iter().any(|(f, start)| *f == id && pos.distance(*start) > 18.0)
+                && self.multi_tap_origins.iter().any(|(f, start)| *f == id && pos.distance(*start) > 10.0)
             {
                 self.multi_tap_invalidated = true;
             }
@@ -525,6 +525,9 @@ impl AndroidPointers {
             && dist > 10.0
         {
             let ratio = (dist / pd).clamp(0.5, 2.0);
+            if (dist - pd).abs() > 3.0 {
+                self.multi_tap_invalidated = true;
+            }
             if (ratio - 1.0).abs() > 0.002 {
                 out.push(Event::Zoom(ratio));
             }

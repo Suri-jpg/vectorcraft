@@ -469,6 +469,20 @@ fn android_key_to_egui(code: i32) -> Option<Key> {
         20 => Some(Key::ArrowDown),
         21 => Some(Key::ArrowLeft),
         22 => Some(Key::ArrowRight),
+        55 => Some(Key::Comma),
+        56 => Some(Key::Period),
+        69 => Some(Key::Minus),
+        70 => Some(Key::Equals),
+        71 => Some(Key::OpenBracket),
+        72 => Some(Key::CloseBracket),
+        73 => Some(Key::Backslash),
+        74 => Some(Key::Semicolon),
+        75 => Some(Key::Quote),
+        76 => Some(Key::Slash),
+        81 => Some(Key::Plus),
+        92 => Some(Key::PageUp),
+        93 => Some(Key::PageDown),
+        131..=142 => function_key((code - 131) as u8),
         122 => Some(Key::Home),
         123 => Some(Key::End),
         29..=54 => letter_key((code - 29) as u8),
@@ -507,6 +521,15 @@ fn letter_key(offset: u8) -> Option<Key> {
         25 => Some(Key::Z),
         _ => None,
     }
+}
+
+
+fn function_key(offset: u8) -> Option<Key> {
+    const FKEYS: [Key; 12] = [
+        Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6,
+        Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12,
+    ];
+    FKEYS.get(offset as usize).copied()
 }
 
 fn digit_key(offset: u8) -> Option<Key> {
