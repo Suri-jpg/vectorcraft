@@ -300,6 +300,13 @@ pub fn perform_haptic(kind: i32) {
     });
 }
 
+pub fn handle_link_action(action: i32) {
+    let _ = with_activity(|env, act| {
+        env.call_method(act, "handleLinkAction", "(I)V", &[jni::objects::JValue::Int(action)]).map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
 pub fn open_shared_fonts_picker() {
     let _ = with_activity(|env, act| {
         env.call_method(act, "openSharedFontsPicker", "()V", &[]).map_err(|e| e.to_string())?;

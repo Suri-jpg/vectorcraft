@@ -105,6 +105,8 @@ pub struct TouchModifiersState {
     pub queued_actions: Vec<QueuedAction>,
     pub haptic_requests: Vec<i32>,
     pub font_folder_requested: bool,
+    pub link_action_requested: Option<i32>,
+    pub link_menu_open: bool,
     pub origin: Option<Pos2>,
     pub collapsed: bool,
     pub dirty: bool,
@@ -131,6 +133,8 @@ impl Default for TouchModifiersState {
             queued_actions: Vec::new(),
             haptic_requests: Vec::new(),
             font_folder_requested: false,
+            link_action_requested: None,
+            link_menu_open: false,
             origin: None,
             collapsed: false,
             dirty: false,
@@ -378,6 +382,10 @@ impl TouchModifiersState {
     pub fn show_overlay(&mut self, ctx: &egui::Context, visuals: &egui::Visuals) {
         let pal = Palette::from_visuals(visuals);
         let screen = ctx.content_rect();
+        let link_anim = ctx.animate_bool_with_time(egui::Id::unique("craft-link-popover-anim"), self.link_menu_open, 0.16);
+        if self.link_menu_open || link_anim > 0.01 {
+            show_craft_link_popover(self, ctx, screen, link_anim);
+        }
         let radial_anim = ctx.animate_bool_with_time(egui::Id::unique("radial-menu-anim"), self.radial_open, 0.16);
         if self.radial_open || radial_anim > 0.01 {
             show_radial_menu(self, ctx, &pal, screen, radial_anim);
@@ -589,6 +597,10 @@ fn draw_controls(state: &mut TouchModifiersState, ui: &mut Ui, pal: &Palette, ve
                 state.font_folder_requested = true;
                 state.haptic_requests.push(1);
             }
+            if toggle_button(ui, "LINK", state.link_menu_open, pal, if vertical { vec2(48.0, 28.0) } else { vec2(42.0, key_h) }) {
+                state.link_menu_open = !state.link_menu_open;
+                state.haptic_requests.push(0);
+            }
         }
         let util_size = if vertical { vec2(48.0, 26.0) } else { vec2(30.0, key_h) };
         if dock_button(ui, state.dock_mode, state.locked, pal, util_size) {
@@ -773,4 +785,86 @@ fn shared_fonts_active(ctx: &egui::Context) -> bool {
         .is_some_and(|mut it| it.next().is_some());
     ctx.data_mut(|d| d.insert_temp(key, (time, active)));
     active
+}
+
+fn show_craft_link_popover(state: &mut TouchModifiersState, ctx: &egui::Context, screen: Rect, anim: f32) {
+    let a = anim.clamp(0.0, 1.0);
+    let scale = 0.95 + 0.05 * a;
+    let w = 232.0 * scale;
+    let h = 238.0 * scale;
+    let rect = Rect::from_center_size(screen.center(), vec2(w, h));
+    let mut picked: Option<i32> = None;
+    let mut close = false;
+
+    egui::Area::new(egui::Id::unique("vectorcraft_craft_link_popover"))
+        .order(Order::Tooltip)
+        .fixed_pos(rect.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let frame = egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(17, 20, 28, (246.0 * a) as u8))
+                .stroke(Stroke::new(1.0, Color32::from_white_alpha((24.0 * a) as u8)))
+                .corner_radius(CornerRadius::same(12))
+                .shadow(egui::Shadow { offset: [0, 8], blur: 22, spread: 0, color: Color32::from_black_alpha((120.0 * a) as u8) })
+                .inner_margin(egui::Margin::same(12));
+            frame.show(ui, |ui| {
+                ui.set_min_width(w - 24.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("CRAFT LINK").size(10.0).color(Color32::from_rgb(96, 165, 250)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if link_menu_btn(ui, "×", vec2(24.0, 20.0), false) {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                for (label, code, accent) in [
+                    ("Sincronizar Agora (Round-Trip)", 1, true),
+                    ("Verificar Atualizações de Link", 2, false),
+                    ("Abrir Craft Link Hub", 3, false),
+                    ("Enviar → EffectCraft", 4, false),
+                    ("Enviar → FilmCraft", 5, false),
+                    ("Enviar → VectorCraft", 6, false),
+                    ("Enviar → PhotoCraft", 7, false),
+                ] {
+                    if code == 4 && "vectorcraft" == "effectcraft" { continue; }
+                    if code == 5 && "vectorcraft" == "filmcraft" { continue; }
+                    if code == 6 && "vectorcraft" == "vectorcraft" { continue; }
+                    if code == 7 && "vectorcraft" == "photocraft" { continue; }
+                    if link_menu_btn(ui, label, vec2(w - 24.0, 26.0), accent) {
+                        picked = Some(code);
+                        close = true;
+                    }
+                    ui.add_space(3.0);
+                }
+            });
+        });
+
+    if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))) {
+        close = true;
+    }
+    if let Some(code) = picked {
+        state.link_action_requested = Some(code);
+        state.haptic_requests.push(1);
+    }
+    if close {
+        state.link_menu_open = false;
+    }
+}
+
+fn link_menu_btn(ui: &mut Ui, label: &str, size: Vec2, accent: bool) -> bool {
+    let (alloc, resp) = ui.allocate_exact_size(size, Sense::click());
+    let rect = if resp.is_pointer_button_down_on() { alloc.shrink(1.0) } else { alloc };
+    let bg = if accent {
+        Color32::from_rgb(37, 99, 235)
+    } else if resp.hovered() {
+        Color32::from_rgba_unmultiplied(45, 53, 72, 240)
+    } else {
+        Color32::from_rgba_unmultiplied(28, 33, 46, 225)
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), bg);
+    p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, label, egui::FontId::proportional(10.5), Color32::WHITE);
+    resp.clicked()
 }

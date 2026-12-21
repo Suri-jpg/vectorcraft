@@ -8,6 +8,18 @@
         android:minSdkVersion="26"
         android:targetSdkVersion="35" />
 
+
+    <uses-permission android:name="ai.storyteller.craftlink.permission.ACCESS" />
+
+    <queries>
+        <package android:name="ai.storyteller.craftlauncher.tablet" />
+        <package android:name="ai.storyteller.effectcraft.tablet" />
+        <package android:name="ai.storyteller.filmcraft.tablet" />
+        <package android:name="ai.storyteller.vectorcraft.tablet" />
+        <package android:name="ai.storyteller.photocraft.tablet" />
+        <provider android:authorities="ai.storyteller.craftlink.provider" />
+    </queries>
+
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
@@ -72,6 +84,13 @@
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="craft" android:host="vectorcraft" />
             </intent-filter>
         </activity>
     </application>

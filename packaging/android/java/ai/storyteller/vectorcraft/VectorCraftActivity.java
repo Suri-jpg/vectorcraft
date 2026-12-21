@@ -81,6 +81,7 @@ public class VectorCraftActivity extends NativeActivity {
     private EditText imeBridge;
     private boolean resettingImeText = false;
     private long lastBackPressMs = 0L;
+    private CraftLinkClient craftLink;
     private boolean lastHardwareKeyboard = false;
     private volatile String cachedClipboardText = null;
     private ClipboardManager.OnPrimaryClipChangedListener clipListener;
@@ -113,6 +114,19 @@ public class VectorCraftActivity extends NativeActivity {
         applyTabletImmersiveMode();
         updateHardwareKeyboardState(getResources().getConfiguration(), true);
         handleLaunchIntent(getIntent());
+        craftLink = new CraftLinkClient(this, new CraftLinkClient.FileCallback() {
+            @Override
+            public void onFilesReceived(String[] paths) {
+                nativeOnSafOpened(0L, paths, new String[paths.length]);
+            }
+
+            @Override
+            public void onFontsSynced(String[] newPaths) {
+                nativeOnFontsSynced(newPaths);
+            }
+        });
+        craftLink.onCreate(getIntent());
+        cleanupOldSafMirrors();
     }
 
     @Override
@@ -120,6 +134,9 @@ public class VectorCraftActivity extends NativeActivity {
         super.onResume();
         updateHardwareKeyboardState(getResources().getConfiguration(), false);
         syncSharedFontsAsync(false);
+        if (craftLink != null) {
+            craftLink.onResume();
+        }
     }
 
     @Override
@@ -342,6 +359,9 @@ public class VectorCraftActivity extends NativeActivity {
 
     @Override
     protected void onPause() {
+        if (craftLink != null) {
+            craftLink.onPause();
+        }
         nativeOnAppPause();
         flushSafTargetsAsync();
         super.onPause();
@@ -371,6 +391,9 @@ public class VectorCraftActivity extends NativeActivity {
         syncAllSafTargets(true);
         syncScheduler.shutdownNow();
         ioExecutor.shutdown();
+        if (craftLink != null) {
+            craftLink.onDestroy();
+        }
         super.onDestroy();
     }
 
@@ -1236,4 +1259,10 @@ public class VectorCraftActivity extends NativeActivity {
         Toast.makeText(this, "Volte novamente para sair (projeto salvo)", Toast.LENGTH_SHORT).show();
     }
 
+
+    public void handleLinkAction(final int action) {
+        if (craftLink != null) {
+            craftLink.handleAction(action);
+        }
+    }
 }
