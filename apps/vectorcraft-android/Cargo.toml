@@ -28,4 +28,5 @@ log = { workspace = true }
 eframe = { workspace = true, default-features = false, features = ["default_fonts", "wgpu", "android-native-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 jni = { version = "0.21", default-features = false }
+android-activity = { version = "0.6.2", default-features = false, features = ["native-activity"] }
 android_logger = "0.15"
