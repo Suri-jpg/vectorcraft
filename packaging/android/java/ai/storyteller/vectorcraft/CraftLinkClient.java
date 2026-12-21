@@ -124,6 +124,7 @@ final class CraftLinkClient {
             }
         } catch (Throwable ignored) {
         }
+        unregisterPeerSafe();
         executor.shutdownNow();
     }
 
@@ -198,7 +199,7 @@ final class CraftLinkClient {
             }
             List<String> added = new ArrayList<>();
             ContentResolver cr = activity.getContentResolver();
-            try (Cursor c = cr.query(fontsUri, new String[]{"name", "size", "uri"}, null, null, null)) {
+            try (Cursor c = cr.query(fontsUri, new String[]{"name", "size", "uri", "mtime"}, null, null, null)) {
                 if (c == null) {
                     return;
                 }
@@ -207,11 +208,12 @@ final class CraftLinkClient {
                     String name = c.getString(0);
                     long size = c.getLong(1);
                     String fileUriStr = c.getString(2);
+                    long remoteMtime = c.getColumnCount() > 3 ? c.getLong(3) : 0L;
                     if (name == null || name.isEmpty() || fileUriStr == null) {
                         continue;
                     }
                     File out = new File(targetDir, name.replaceAll("[^A-Za-z0-9._-]", "_"));
-                    if (out.exists() && size > 0 && out.length() == size) {
+                    if (out.exists() && size > 0 && out.length() == size && (remoteMtime <= 0L || out.lastModified() >= remoteMtime)) {
                         continue;
                     }
                     try (InputStream in = cr.openInputStream(Uri.parse(fileUriStr));
@@ -360,7 +362,7 @@ final class CraftLinkClient {
                 if (pushed > 0) {
                     toast("Sincronizado: " + pushed + " link(s) atualizado(s)!");
                 } else {
-                    sendLatestOrOpen("effectcraft".equals(APP_ID) ? "filmcraft" : "effectcraft");
+                    toast("Nenhuma alteração local pendente para sincronizar.");
                 }
             }
         });
@@ -483,6 +485,23 @@ final class CraftLinkClient {
             } catch (Throwable ignored) {
             }
         });
+    }
+
+    private void unregisterPeerSafe() {
+        final int port = livePort;
+        if (port <= 0) {
+            return;
+        }
+        final Context appCtx = activity.getApplicationContext();
+        new Thread(() -> {
+            try {
+                Bundle args = new Bundle();
+                args.putString("app", APP_ID);
+                args.putInt("port", port);
+                appCtx.getContentResolver().call(Uri.parse("content://" + AUTHORITY), "unregisterPeer", null, args);
+            } catch (Throwable ignored) {
+            }
+        }, "craft-link-unregister").start();
     }
 
     private void pingLivePeers(String linkId, long epoch) {
