@@ -213,6 +213,9 @@ pub fn run_android(android_app: AndroidApp) -> Result<(), String> {
                 ime_open: false,
                 touch_mods,
                 tm_prefs_path,
+                missing_fonts: Vec::new(),
+                missing_fonts_dismissed: false,
+                last_font_check: None,
             }))
         }),
     )
@@ -259,6 +262,9 @@ struct AndroidShell {
     ime_open: bool,
     touch_mods: TouchModifiersState,
     tm_prefs_path: Option<PathBuf>,
+    missing_fonts: Vec<String>,
+    missing_fonts_dismissed: bool,
+    last_font_check: Option<Instant>,
 }
 
 impl AndroidShell {
@@ -381,12 +387,37 @@ impl eframe::App for AndroidShell {
         }
         self.tick_preferences();
 
+        let now = Instant::now();
+        if self.last_font_check.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(2)) {
+            self.last_font_check = Some(now);
+            let mut found = Vec::new();
+            if let Some(st) = self.app.session.active() {
+                for mf in vectorcraft_engine::cmd::fontfiles::missing_fonts(&st.doc) {
+                    if !found.contains(&mf.family) {
+                        found.push(mf.family);
+                    }
+                    if found.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+            if found != self.missing_fonts {
+                self.missing_fonts = found;
+                self.missing_fonts_dismissed = false;
+            }
+        }
+        if !self.missing_fonts.is_empty() && !self.missing_fonts_dismissed {
+            self.draw_missing_fonts_banner(ui.ctx());
+        }
+
+        let egui_wants_kb = ui.ctx().egui_wants_keyboard_input();
+        let hw_kb = self.hub.hardware_keyboard();
         let (wants_ime, copied) = ui.ctx().output(|o| {
             let copied = o.commands.iter().find_map(|cmd| match cmd {
                 egui::OutputCommand::CopyText(text) => Some(text.clone()),
                 _ => None,
             });
-            (o.ime.is_some(), copied)
+            ((o.ime.is_some() || egui_wants_kb) && !hw_kb, copied)
         });
         if let Some(text) = copied {
             let _ = jni_bridge::set_clipboard_text(&text);
@@ -402,6 +433,43 @@ impl eframe::App for AndroidShell {
 
     fn on_exit(&mut self) {
         self.flush_preferences();
+    }
+}
+
+impl AndroidShell {
+    fn draw_missing_fonts_banner(&mut self, ctx: &egui::Context) {
+        let names = self.missing_fonts.join(", ");
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("vc_missing_fonts_banner"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2((screen.max.x - 360.0).max(12.0), screen.min.y + 52.0))
+            .interactable(true)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(38, 28, 12, 242))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(245, 158, 11)))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(340.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Fontes faltando: {names}"))
+                                    .size(11.5)
+                                    .color(egui::Color32::from_rgb(254, 243, 199)),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Instalar no CraftLauncher").clicked() {
+                                jni_bridge::handle_link_action(3);
+                            }
+                            if ui.small_button("Fechar").clicked() {
+                                self.missing_fonts_dismissed = true;
+                            }
+                        });
+                    });
+            });
     }
 }
 
